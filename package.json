@@ -17,6 +17,7 @@
     "dev": "npm run dev -w @subjump/extension",
     "prebuild": "npm run dict:sync",
     "build": "npm run build -w @subjump/extension",
+    "pretypecheck": "npm run dict:sync",
     "typecheck": "tsc -p packages/core/tsconfig.json --noEmit && tsc -p packages/contract/tsconfig.json --noEmit && npm run typecheck -w @subjump/extension",
     "test": "vitest run",
     "test:watch": "vitest",
