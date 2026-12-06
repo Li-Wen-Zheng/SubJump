@@ -1202,6 +1202,35 @@ export const UI_STYLES = `
   opacity: 0.45;
   cursor: default;
 }
+.sj-quality-select {
+  appearance: none;
+  border: 1px solid var(--sj-glass-border);
+  background: var(--sj-glass-bg);
+  color: var(--sj-dim);
+  border-radius: 999px;
+  padding: 3.5px 20px 3.5px 9px;
+  font-family: inherit;
+  font-size: 11.5px;
+  line-height: 1.2;
+  cursor: pointer;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: calc(100% - 10px) 50%, calc(100% - 6px) 50%;
+  background-size: 4px 4px, 4px 4px;
+  background-repeat: no-repeat;
+}
+.sj-quality-select:hover:not(:disabled) {
+  border-color: var(--sj-accent);
+  color: var(--sj-accent);
+}
+.sj-quality-select:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.sj-quality-select option {
+  background: var(--sj-bg);
+  color: var(--sj-text);
+}
 .sj-ad-toggle {
   margin-top: 12px;
   appearance: none;

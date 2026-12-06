@@ -15,6 +15,7 @@ export interface OfflineVideoRecord {
   cues: Cue[];
   mediaType: 'muxed' | 'dash';
   videoMime: string;
+  videoHeight?: number;
   videoBytes: number;
   videoChunks: number;
   audioMime?: string;
@@ -39,11 +40,20 @@ export interface OfflineStorageStats {
   totalBytes: number;
 }
 
+export interface PlaybackProgress {
+  position: number;
+  duration: number;
+  updatedAt: number;
+}
+
 const DB_NAME = 'subjump_offline_v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const VIDEOS_STORE = 'videos';
 const CHUNKS_STORE = 'chunks';
+const META_STORE = 'meta';
 const CHUNKS_VIDEO_INDEX = 'byVideoId';
+const EXPORT_FOLDER_KEY = 'exportFolderHandle';
+const PROGRESS_KEY_PREFIX = 'progress:';
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -60,6 +70,9 @@ function openOfflineDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(CHUNKS_STORE)) {
         const chunks = db.createObjectStore(CHUNKS_STORE, { keyPath: 'key' });
         chunks.createIndex(CHUNKS_VIDEO_INDEX, 'videoId', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(META_STORE)) {
+        db.createObjectStore(META_STORE);
       }
     };
     request.onsuccess = () => {
@@ -144,6 +157,77 @@ export async function saveOfflineChunk(chunk: OfflineMediaChunk): Promise<void> 
   await txDone(tx);
 }
 
+/** 按序号读取单个媒体分块，供导出时流式写入磁盘。 */
+export async function loadOfflineChunk(
+  videoId: string,
+  kind: 'video' | 'audio',
+  index: number,
+): Promise<ArrayBuffer | null> {
+  const db = await openOfflineDb();
+  const tx = db.transaction(CHUNKS_STORE, 'readonly');
+  const item = (await reqToPromise(
+    tx.objectStore(CHUNKS_STORE).get(`${videoId}:${kind}:${index}`),
+  )) as OfflineMediaChunk | undefined;
+  await txDone(tx);
+  return item?.data ?? null;
+}
+
+/** 持久化导出文件夹句柄；FileSystemDirectoryHandle 只能存进 IndexedDB。 */
+export async function saveExportFolderHandle(handle: FileSystemDirectoryHandle): Promise<void> {
+  const db = await openOfflineDb();
+  const tx = db.transaction(META_STORE, 'readwrite');
+  tx.objectStore(META_STORE).put(handle, EXPORT_FOLDER_KEY);
+  await txDone(tx);
+}
+
+export async function getExportFolderHandle(): Promise<FileSystemDirectoryHandle | null> {
+  const db = await openOfflineDb();
+  const tx = db.transaction(META_STORE, 'readonly');
+  const value = await reqToPromise(tx.objectStore(META_STORE).get(EXPORT_FOLDER_KEY));
+  await txDone(tx);
+  return (value as FileSystemDirectoryHandle | undefined) ?? null;
+}
+
+export async function clearExportFolderHandle(): Promise<void> {
+  const db = await openOfflineDb();
+  const tx = db.transaction(META_STORE, 'readwrite');
+  tx.objectStore(META_STORE).delete(EXPORT_FOLDER_KEY);
+  await txDone(tx);
+}
+
+/** 保存某个离线视频的播放进度；position 单位为秒。 */
+export async function savePlaybackProgress(
+  id: string,
+  position: number,
+  duration: number,
+): Promise<void> {
+  if (!Number.isFinite(position) || position < 0) return;
+  const db = await openOfflineDb();
+  const tx = db.transaction(META_STORE, 'readwrite');
+  const progress: PlaybackProgress = {
+    position,
+    duration: Number.isFinite(duration) && duration > 0 ? duration : 0,
+    updatedAt: Date.now(),
+  };
+  tx.objectStore(META_STORE).put(progress, `${PROGRESS_KEY_PREFIX}${id}`);
+  await txDone(tx);
+}
+
+export async function getPlaybackProgress(id: string): Promise<PlaybackProgress | null> {
+  const db = await openOfflineDb();
+  const tx = db.transaction(META_STORE, 'readonly');
+  const value = await reqToPromise(tx.objectStore(META_STORE).get(`${PROGRESS_KEY_PREFIX}${id}`));
+  await txDone(tx);
+  return (value as PlaybackProgress | undefined) ?? null;
+}
+
+export async function clearPlaybackProgress(id: string): Promise<void> {
+  const db = await openOfflineDb();
+  const tx = db.transaction(META_STORE, 'readwrite');
+  tx.objectStore(META_STORE).delete(`${PROGRESS_KEY_PREFIX}${id}`);
+  await txDone(tx);
+}
+
 export async function commitOfflineVideo(record: OfflineVideoRecord): Promise<void> {
   const db = await openOfflineDb();
   const tx = db.transaction(VIDEOS_STORE, 'readwrite');
@@ -218,8 +302,9 @@ export async function loadOfflineVideoMedia(id: string): Promise<{
 
 export async function deleteOfflineVideo(id: string): Promise<void> {
   const db = await openOfflineDb();
-  const tx = db.transaction([VIDEOS_STORE, CHUNKS_STORE], 'readwrite');
+  const tx = db.transaction([VIDEOS_STORE, CHUNKS_STORE, META_STORE], 'readwrite');
   tx.objectStore(VIDEOS_STORE).delete(id);
+  tx.objectStore(META_STORE).delete(`${PROGRESS_KEY_PREFIX}${id}`);
   const chunkStore = tx.objectStore(CHUNKS_STORE);
   const keys = await reqToPromise(chunkStore.index(CHUNKS_VIDEO_INDEX).getAllKeys(IDBKeyRange.only(id)));
   for (const key of keys) {
@@ -230,9 +315,14 @@ export async function deleteOfflineVideo(id: string): Promise<void> {
 
 export async function clearOfflineVideos(): Promise<void> {
   const db = await openOfflineDb();
-  const tx = db.transaction([VIDEOS_STORE, CHUNKS_STORE], 'readwrite');
+  const tx = db.transaction([VIDEOS_STORE, CHUNKS_STORE, META_STORE], 'readwrite');
   tx.objectStore(VIDEOS_STORE).clear();
   tx.objectStore(CHUNKS_STORE).clear();
+  const meta = tx.objectStore(META_STORE);
+  const keys = await reqToPromise(meta.getAllKeys());
+  for (const key of keys) {
+    if (typeof key === 'string' && key.startsWith(PROGRESS_KEY_PREFIX)) meta.delete(key);
+  }
   await txDone(tx);
 }
 
@@ -252,23 +342,25 @@ export async function saveLocalMediaToOffline(params: {
   cues: Cue[];
   videoFile: File;
   thumbDataUrl?: string;
+  onProgress?: (loadedBytes: number, totalBytes: number) => void;
 }): Promise<OfflineVideoRecord> {
   const CHUNK_SIZE = 512 * 1024;
   await deleteVideoChunks(params.id);
 
-  const buffer = await params.videoFile.arrayBuffer();
-  const totalBytes = buffer.byteLength;
+  const totalBytes = params.videoFile.size;
   let videoChunks = 0;
   for (let offset = 0; offset < totalBytes; offset += CHUNK_SIZE) {
-    const slice = buffer.slice(offset, Math.min(offset + CHUNK_SIZE, totalBytes));
+    const end = Math.min(offset + CHUNK_SIZE, totalBytes);
+    const data = await params.videoFile.slice(offset, end).arrayBuffer();
     await saveOfflineChunk({
       key: `${params.id}:video:${videoChunks}`,
       videoId: params.id,
       kind: 'video',
       index: videoChunks,
-      data: slice,
+      data,
     });
     videoChunks += 1;
+    params.onProgress?.(end, totalBytes);
   }
 
   const now = Date.now();

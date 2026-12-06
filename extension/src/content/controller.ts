@@ -19,6 +19,7 @@ import {
 import type {
   CaptionProvider,
   Cue,
+  DownloadQuality,
   Site,
   Track,
   VideoContext,
@@ -178,6 +179,7 @@ export class SubjumpController implements SubjumpActions {
         hoverDictEnabled: DEFAULT_SETTINGS.hoverDictEnabled,
         hoverDictAutoPause: DEFAULT_SETTINGS.hoverDictAutoPause,
         hoverDictAutoPlay: DEFAULT_SETTINGS.hoverDictAutoPlay,
+        downloadQuality: DEFAULT_SETTINGS.downloadQuality,
         theme: DEFAULT_SETTINGS.theme,
         shortcuts: resolveShortcuts(DEFAULT_SETTINGS, this.site),
       }),
@@ -234,6 +236,7 @@ export class SubjumpController implements SubjumpActions {
       hoverDictEnabled: this.settings.hoverDictEnabled,
       hoverDictAutoPause: this.settings.hoverDictAutoPause,
       hoverDictAutoPlay: this.settings.hoverDictAutoPlay,
+      downloadQuality: this.settings.downloadQuality,
       theme: this.settings.theme,
       shortcuts: resolveShortcuts(this.settings, this.site),
     });
@@ -1168,6 +1171,9 @@ export class SubjumpController implements SubjumpActions {
     if (previous.hoverDictAutoPlay !== next.hoverDictAutoPlay) {
       patch.hoverDictAutoPlay = next.hoverDictAutoPlay;
     }
+    if (previous.downloadQuality !== next.downloadQuality) {
+      patch.downloadQuality = next.downloadQuality;
+    }
     if (previous.theme !== next.theme) patch.theme = next.theme;
     if (
       previous.shortcutPreset !== next.shortcutPreset ||
@@ -1394,6 +1400,109 @@ export class SubjumpController implements SubjumpActions {
       throw new Error(response?.error || '翻译服务无响应');
     }
     return response.texts[0] ?? '';
+  }
+
+  /**
+   * 下载离线视频前补全所有缺失译文，保证离线字幕是完整双语。
+   * 仅在开启翻译且字幕语言与目标语言不同时执行；失败句保留原文。
+   */
+  private async pretranslateCuesForDownload(
+    cues: Cue[],
+    signal: AbortSignal,
+    onProgress: (done: number, total: number) => void,
+  ): Promise<{ failed: number; error?: string }> {
+    if (!this.settings.translationEnabled || cues.length === 0 || this.isTargetLanguageTrack()) {
+      return { failed: 0 };
+    }
+
+    const engine = this.effectiveEngine();
+    const pending: Cue[] = [];
+    for (const cue of cues) {
+      if (cue.translation?.trim()) continue;
+      const cached = this.translationCache?.get(
+        engine,
+        this.settings.sourceLanguage,
+        this.settings.targetLanguage,
+        cue.text,
+      );
+      if (cached) {
+        cue.translation = cached;
+        delete cue.translating;
+        continue;
+      }
+      if (cue.text.trim()) pending.push(cue);
+    }
+
+    const total = pending.length;
+    if (total === 0) return { failed: 0 };
+
+    const concurrency = 3;
+    let cursor = 0;
+    let done = 0;
+    let failed = 0;
+    let consecutiveFailures = 0;
+    let breakerTripped = false;
+    let lastErrorMessage = '';
+
+    onProgress(0, total);
+
+    const translateCue = async (cue: Cue): Promise<void> => {
+      let lastError: Error | null = null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (signal.aborted) throw new DOMException('已取消下载', 'AbortError');
+        try {
+          const translated = await this.translateText(cue.text);
+          if (signal.aborted) throw new DOMException('已取消下载', 'AbortError');
+          if (!translated.trim()) throw new Error('翻译服务返回空结果');
+          cue.translation = translated;
+          delete cue.translating;
+          this.translationCache?.set(
+            this.effectiveEngine(),
+            this.settings.sourceLanguage,
+            this.settings.targetLanguage,
+            cue.text,
+            translated,
+          );
+          consecutiveFailures = 0;
+          return;
+        } catch (error) {
+          if ((error as Error).name === 'AbortError') throw error;
+          lastError = error as Error;
+          if (attempt === 0) {
+            await new Promise<void>((resolve) => window.setTimeout(resolve, 600));
+          }
+        }
+      }
+      failed += 1;
+      lastErrorMessage = lastError?.message ?? '翻译失败';
+      consecutiveFailures += 1;
+      if (consecutiveFailures >= 3) breakerTripped = true;
+    };
+
+    const worker = async (): Promise<void> => {
+      while (!breakerTripped) {
+        if (signal.aborted) throw new DOMException('已取消下载', 'AbortError');
+        const cue = pending[cursor];
+        cursor += 1;
+        if (!cue) return;
+        await translateCue(cue);
+        done += 1;
+        onProgress(done, total);
+      }
+    };
+
+    await Promise.all(
+      Array.from({ length: Math.min(concurrency, total) }, () => worker()),
+    );
+
+    if (breakerTripped) {
+      failed = pending.filter((cue) => !cue.translation?.trim()).length;
+    }
+    for (const cue of pending) {
+      if (cue.translating === 'loading') delete cue.translating;
+    }
+    if (done > 0 || failed > 0) this.bump();
+    return { failed, ...(failed > 0 && lastErrorMessage ? { error: lastErrorMessage } : {}) };
   }
 
   private applyTranslation(cueId: string, translated: string): void {
@@ -1812,6 +1921,12 @@ export class SubjumpController implements SubjumpActions {
     void patchSettings({ sidebarWidth: clamped });
   };
 
+  setDownloadQuality = (quality: DownloadQuality): void => {
+    this.settings = { ...this.settings, downloadQuality: quality };
+    this.set({ downloadQuality: quality });
+    void patchSettings({ downloadQuality: quality });
+  };
+
   setHoverDictEnabled = (value: boolean): void => {
     this.settings = { ...this.settings, hoverDictEnabled: value };
     this.set({ hoverDictEnabled: value });
@@ -1923,6 +2038,31 @@ export class SubjumpController implements SubjumpActions {
       const video = this.video ?? this.player.getVideo();
       const activeTrack = this.state.tracks.find((item) => item.id === this.state.trackId);
       const cues = this.index ? [...this.index.cues] : [];
+
+      let translationWarning = '';
+      if (this.settings.translationEnabled && !this.isTargetLanguageTrack() && cues.length > 0) {
+        this.queue?.clear();
+        this.clearLoadingTranslations();
+        const translationResult = await this.pretranslateCuesForDownload(
+          cues,
+          controller.signal,
+          (done, total) => {
+            if (this.videoDownloadAbort !== controller) return;
+            this.set({
+              videoDownload: {
+                progress: 0,
+                statusText: `补全译文 ${done}/${total}…`,
+              },
+            });
+          },
+        );
+        if (translationResult.failed > 0) {
+          translationWarning = `；${translationResult.failed} 句译文补全失败${
+            translationResult.error ? `（${translationResult.error}）` : ''
+          }`;
+        }
+      }
+
       const result = await downloadVideoToOffline({
         site: this.site,
         videoId: ctx.videoId,
@@ -1932,9 +2072,14 @@ export class SubjumpController implements SubjumpActions {
         duration: video && Number.isFinite(video.duration) ? video.duration : this.index?.totalDuration() ?? 0,
         ...(activeTrack?.label ? { trackLabel: activeTrack.label } : {}),
         ...(activeTrack?.language ? { language: activeTrack.language } : {}),
-        cues,
+        cues: cues.map((cue) => {
+          const clean = { ...cue };
+          delete clean.translating;
+          return clean;
+        }),
         videoElement: video,
         rpc: this.rpc,
+        quality: this.settings.downloadQuality,
         signal: controller.signal,
         onProgress: (info) => {
           if (this.videoDownloadAbort !== controller) return;
@@ -1947,7 +2092,11 @@ export class SubjumpController implements SubjumpActions {
         },
       });
       this.set({ offlineSaved: true, videoDownload: null });
-      this.showToast(`已离线保存（${formatBytes(result.totalBytes)}），无网也能在插件中浏览跳句`);
+      const qualityLabel = result.videoHeight ? `${result.videoHeight}p · ` : '';
+      this.showToast(
+        `已离线保存 ${qualityLabel}（${formatBytes(result.totalBytes)}），无网也能在插件中浏览跳句${translationWarning}`,
+        translationWarning ? 5200 : TOAST_MS,
+      );
     } catch (error) {
       if ((error as Error).name === 'AbortError') {
         this.showToast('已取消视频下载');

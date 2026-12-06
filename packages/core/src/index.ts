@@ -5,6 +5,7 @@ export * from './cues';
 export * from './autopause';
 export * from './wbi';
 export * from './md5';
+export * from './download-quality';
 export * from './parsers/youtube';
 export * from './parsers/bilibili';
 export * from './parsers/subtitle-file';

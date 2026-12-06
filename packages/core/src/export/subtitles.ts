@@ -82,3 +82,36 @@ export function sanitizeDownloadFilename(name: string, fallback = 'subjump-media
     .trim();
   return cleaned || fallback;
 }
+
+const FS_ILLEGAL = /[\\/:*?"<>|#^[\]~\p{Cc}\p{Cf}\p{Cs}]/gu;
+const FS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+const FS_MAX_BYTES = 180;
+
+/**
+ * 针对 File System Access API 的严格文件名清洗。
+ * Chrome 会拒绝 `# ^ [ ] ~`、零宽连接符、孤立代理项以及 Windows 设备名。
+ */
+export function sanitizeFileSystemFilename(
+  name: string,
+  fallback = 'subjump-media',
+): string {
+  let cleaned = [...String(name ?? '')]
+    .map((ch) => (ch.charCodeAt(0) < 32 ? ' ' : ch))
+    .join('')
+    .replace(FS_ILLEGAL, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+/, '')
+    .replace(/[. ]+$/g, '');
+  if (!cleaned) return fallback;
+  if (FS_RESERVED.test(cleaned)) cleaned = `_${cleaned}`;
+  const encoder = new TextEncoder();
+  if (encoder.encode(cleaned).length > FS_MAX_BYTES) {
+    const chars = [...cleaned];
+    while (chars.length > 0 && encoder.encode(chars.join('')).length > FS_MAX_BYTES) {
+      chars.pop();
+    }
+    cleaned = chars.join('').replace(/[. ]+$/g, '');
+  }
+  return cleaned || fallback;
+}

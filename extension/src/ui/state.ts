@@ -1,4 +1,4 @@
-import type { Cue, Site, Track } from '@subjump/core';
+import type { Cue, DownloadQuality, Site, Track } from '@subjump/core';
 import type { OverlayBgMode, ShortcutMap, WordHighlightStyle } from '@/storage/settings';
 
 export type Phase = 'idle' | 'ad' | 'captions-off' | 'loading' | 'ready' | 'error';
@@ -39,6 +39,7 @@ export interface SubjumpUiState {
   engineLabel: string;
   offlineSaved: boolean;
   videoDownload: { progress: number; statusText: string } | null;
+  downloadQuality: DownloadQuality;
   toast: { id: number; text: string } | null;
   fullscreen: boolean;
   sidebarWidth: number;
@@ -75,6 +76,7 @@ export function createInitialState(
     | 'hoverDictEnabled'
     | 'hoverDictAutoPause'
     | 'hoverDictAutoPlay'
+    | 'downloadQuality'
     | 'theme'
     | 'shortcuts'
   >,
@@ -115,6 +117,7 @@ export function createInitialState(
     engineLabel: overrides.engineLabel,
     offlineSaved: false,
     videoDownload: null,
+    downloadQuality: overrides.downloadQuality,
     toast: null,
     fullscreen: false,
     sidebarWidth: overrides.sidebarWidth,

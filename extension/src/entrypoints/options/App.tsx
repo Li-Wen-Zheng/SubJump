@@ -1,12 +1,22 @@
 import { useEffect, useMemo, useState } from 'react';
+import { DOWNLOAD_QUALITY_OPTIONS, type DownloadQuality } from '@subjump/core';
 import { browser } from 'wxt/browser';
 import { engineOrigin } from '@/translate/engines';
 import {
+  clearExportFolderHandle,
   clearOfflineVideos,
   formatBytes,
+  getExportFolderHandle,
   getOfflineStorageStats,
+  saveExportFolderHandle,
   type OfflineStorageStats,
 } from '@/storage/offline-videos';
+import {
+  pickExportFolder,
+  queryDirectoryPermission,
+  requestDirectoryPermission,
+  supportsDirectoryPicker,
+} from '@/shared/fs-access';
 import {
   DEFAULT_SHORTCUTS,
   ENGINE_LABELS,
@@ -98,15 +108,23 @@ export function OptionsApp() {
     text: '',
   });
   const [offlineStats, setOfflineStats] = useState<OfflineStorageStats | null>(null);
+  const [exportFolder, setExportFolder] = useState<FileSystemDirectoryHandle | null>(null);
+  const [folderPermission, setFolderPermission] = useState<PermissionState>('prompt');
+  const [folderNotice, setFolderNotice] = useState('');
 
   useEffect(() => {
     void (async () => {
-      const [loaded, stats] = await Promise.all([
+      const [loaded, stats, folder] = await Promise.all([
         loadSettings(),
         getOfflineStorageStats().catch(() => ({ count: 0, totalBytes: 0 })),
+        getExportFolderHandle().catch(() => null),
       ]);
       setSettings(loaded);
       setOfflineStats(stats);
+      if (folder) {
+        setExportFolder(folder);
+        setFolderPermission(await queryDirectoryPermission(folder));
+      }
     })();
   }, []);
 
@@ -272,6 +290,52 @@ export function OptionsApp() {
   const openLibrary = (): void => {
     void browser.tabs.create({ url: browser.runtime.getURL('/library.html') });
   };
+
+  const handlePickExportFolder = async (): Promise<void> => {
+    try {
+      const handle = await pickExportFolder();
+      const permission = await requestDirectoryPermission(handle, 'readwrite');
+      await saveExportFolderHandle(handle);
+      setExportFolder(handle);
+      setFolderPermission(permission);
+      setFolderNotice(
+        permission === 'granted'
+          ? `已设置为：${handle.name}`
+          : '已选择文件夹，但尚未获得写入权限，请点击「重新授权」。',
+      );
+    } catch (error) {
+      if ((error as Error).name === 'AbortError') {
+        setFolderNotice(
+          '已取消选择。提示：Chrome 不允许直接选择「下载」「桌面」「文档」根目录，请先在里面新建一个子文件夹再选。',
+        );
+        return;
+      }
+      setFolderNotice(`选择文件夹失败：${(error as Error).message}`);
+    }
+  };
+
+  const handleAuthorizeFolder = async (): Promise<void> => {
+    if (!exportFolder) return;
+    const permission = await requestDirectoryPermission(exportFolder, 'readwrite');
+    setFolderPermission(permission);
+    setFolderNotice(
+      permission === 'granted' ? '已获得写入权限。' : '未获得写入权限，导出时会回退到浏览器默认下载目录。',
+    );
+  };
+
+  const handleClearExportFolder = async (): Promise<void> => {
+    await clearExportFolderHandle();
+    setExportFolder(null);
+    setFolderPermission('prompt');
+    setFolderNotice('已清除导出文件夹。');
+  };
+
+  const folderPermissionLabel =
+    folderPermission === 'granted'
+      ? '已授权写入'
+      : folderPermission === 'denied'
+        ? '权限被拒绝'
+        : '需要重新授权';
 
   const clearAllOfflineVideos = async (): Promise<void> => {
     if (!window.confirm('清除全部已下载的离线视频与字幕缓存？此操作不可撤销。')) return;
@@ -773,6 +837,55 @@ export function OptionsApp() {
           <p className="pg-card-desc">
             下载的视频与字幕全部存储在浏览器本地 IndexedDB 中，断网情况下也能在插件离线库中浏览与逐句跳转播放。
           </p>
+          <div className="pg-grid">
+            <label className="pg-field">
+              <span>视频下载分辨率</span>
+              <select
+                value={settings.downloadQuality}
+                onChange={(event) =>
+                  update({ downloadQuality: event.target.value as DownloadQuality })
+                }
+              >
+                {DOWNLOAD_QUALITY_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="pg-field">
+              <span>导出文件夹（可选）</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span className="pg-note" style={{ marginTop: 0 }}>
+                  {exportFolder
+                    ? `${exportFolder.name}（${folderPermissionLabel}）`
+                    : '未设置，导出时使用浏览器默认下载目录'}
+                </span>
+                <button
+                  className="pg-btn"
+                  onClick={() => void handlePickExportFolder()}
+                  disabled={!supportsDirectoryPicker()}
+                >
+                  {exportFolder ? '重新选择' : '选择文件夹'}
+                </button>
+                {exportFolder && folderPermission !== 'granted' ? (
+                  <button className="pg-btn" onClick={() => void handleAuthorizeFolder()}>
+                    重新授权
+                  </button>
+                ) : null}
+                {exportFolder ? (
+                  <button className="pg-btn" onClick={() => void handleClearExportFolder()}>
+                    清除
+                  </button>
+                ) : null}
+              </div>
+              <div className="pg-note">
+                下载的视频仍只保存在离线库；这里设置的文件夹用于在离线库点击「导出」时直接写入，不会额外复制一份下载。
+                浏览器重启后如提示未授权，点击「重新授权」即可。
+              </div>
+            </div>
+          </div>
+          {folderNotice ? <div className="pg-status">{folderNotice}</div> : null}
           <div className="pg-note" style={{ marginTop: 0 }}>
             离线视频：{offlineStats === null ? '读取中…' : `${offlineStats.count} 个（共 ${formatBytes(offlineStats.totalBytes)}）`}
           </div>

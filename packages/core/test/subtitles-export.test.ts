@@ -5,6 +5,7 @@ import {
   formatSrtTimestamp,
   formatVttTimestamp,
   sanitizeDownloadFilename,
+  sanitizeFileSystemFilename,
 } from '../src/export/subtitles';
 import type { Cue } from '../src/types';
 
@@ -40,5 +41,16 @@ describe('subtitle export helpers', () => {
   it('sanitizes filenames safely', () => {
     expect(sanitizeDownloadFilename('My: Video / Test? *1*')).toBe('My Video Test 1');
     expect(sanitizeDownloadFilename('   ///   ', 'fallback')).toBe('fallback');
+  });
+
+  it('sanitizes strict file-system names', () => {
+    expect(sanitizeFileSystemFilename('A#B^C[D]~E')).toBe('A B C D E');
+    expect(sanitizeFileSystemFilename('CON')).toBe('_CON');
+    expect(sanitizeFileSystemFilename('标题...')).toBe('标题');
+    expect(sanitizeFileSystemFilename('   ', 'fallback')).toBe('fallback');
+    const withJoiner = sanitizeFileSystemFilename('a\u200Db');
+    expect(withJoiner.includes('\u200D')).toBe(false);
+    const long = sanitizeFileSystemFilename('中'.repeat(100));
+    expect(new TextEncoder().encode(long).length).toBeLessThanOrEqual(180);
   });
 });

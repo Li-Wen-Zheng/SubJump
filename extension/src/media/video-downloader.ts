@@ -1,12 +1,22 @@
-import { extractWbiKeys, wbiSignedUrl, type Cue, type Site, type WbiKeys } from '@subjump/core';
+import {
+  downloadQualityTargetHeight,
+  extractWbiKeys,
+  qualityMatchScore,
+  wbiSignedUrl,
+  type Cue,
+  type DownloadQuality,
+  type Site,
+  type WbiKeys,
+} from '@subjump/core';
 import { browser } from 'wxt/browser';
 import {
   OFFLINE_DOWNLOAD_PORT,
-  type BackgroundRequest,
-  type BackgroundResponse,
   type OfflinePortClientMessage,
   type OfflinePortServerMessage,
   type OfflinePortStartMeta,
+  type PagePoTokenEntry,
+  type PagePoTokenParams,
+  type PagePoTokenResult,
   type PageYouTubeStreams,
   type StreamCandidate,
   type PageRpcClient,
@@ -36,6 +46,7 @@ export interface DownloadVideoParams {
   cues: Cue[];
   videoElement: HTMLVideoElement | null;
   rpc: PageRpcClient;
+  quality?: DownloadQuality;
   signal?: AbortSignal;
   onProgress?: (info: VideoDownloadProgress) => void;
 }
@@ -328,14 +339,20 @@ function rankYouTubeMuxed(candidates: StreamCandidate[]): StreamCandidate[] {
 function rankYouTubeAdaptive(
   videos: StreamCandidate[],
   audios: StreamCandidate[],
+  targetHeight?: number,
 ): Array<{ video: StreamCandidate; audio: StreamCandidate }> {
   if (videos.length === 0 || audios.length === 0) return [];
   const sortedVideo = [...videos].sort((a, b) => {
     const aMp4 = a.mime.includes('mp4') ? 1 : 0;
     const bMp4 = b.mime.includes('mp4') ? 1 : 0;
-    if (aMp4 !== bMp4) return bMp4 - aMp4;
     const ah = a.height ?? 480;
     const bh = b.height ?? 480;
+    if (targetHeight) {
+      const distance = qualityMatchScore(ah, targetHeight) - qualityMatchScore(bh, targetHeight);
+      if (distance !== 0) return distance;
+      return bMp4 - aMp4;
+    }
+    if (aMp4 !== bMp4) return bMp4 - aMp4;
     const aFit = ah <= 720 ? 1 : 0;
     const bFit = bh <= 720 ? 1 : 0;
     if (aFit !== bFit) return bFit - aFit;
@@ -348,10 +365,25 @@ function rankYouTubeAdaptive(
     if (aMp4 !== bMp4) return bMp4 - aMp4;
     return (a.contentLength ?? 0) - (b.contentLength ?? 0);
   });
+  const audioByClient = new Map<string, StreamCandidate[]>();
+  for (const audio of sortedAudio) {
+    const key = audio.sourceClient ?? '';
+    const list = audioByClient.get(key) ?? [];
+    list.push(audio);
+    audioByClient.set(key, list);
+  }
   const out: Array<{ video: StreamCandidate; audio: StreamCandidate }> = [];
+  const seenHeights = new Set<number>();
   const bestAudio = sortedAudio[0]!;
-  for (const video of sortedVideo.slice(0, 3)) {
-    out.push({ video, audio: bestAudio });
+  for (const video of sortedVideo) {
+    const height = video.height ?? 0;
+    if (seenHeights.has(height)) continue;
+    seenHeights.add(height);
+    const sameClient = video.sourceClient
+      ? audioByClient.get(video.sourceClient)?.[0]
+      : undefined;
+    out.push({ video, audio: sameClient ?? bestAudio });
+    if (out.length >= 5) break;
   }
   return out;
 }
@@ -383,66 +415,30 @@ async function probeUrlReadable(url: string, signal?: AbortSignal): Promise<bool
 async function resolveYouTubeStreams(
   videoId: string,
   rpc: PageRpcClient,
-  videoElement: HTMLVideoElement | null,
-  signal?: AbortSignal,
+  visitorData?: string,
 ): Promise<{ innertube: PageYouTubeStreams | null; page: PageYouTubeStreams }> {
   const [innertubeRes, page] = await Promise.all([
-    browser.runtime
-      .sendMessage({ type: 'subjump:yt-innertube-streams', videoId } satisfies BackgroundRequest)
-      .then((res) => {
-        const typed = res as BackgroundResponse | undefined;
-        return typed && typed.ok ? typed.streams ?? null : null;
-      })
-      .catch(() => null),
-    rpc.call<PageYouTubeStreams>('player.streams').catch(() => ({
-      videoId,
-      muxed: [],
-      adaptiveVideo: [],
-      adaptiveAudio: [],
-    })),
+    rpc
+      .call<PageYouTubeStreams>(
+        'player.innertubeStreams',
+        {
+          videoId,
+          ...(visitorData ? { visitorData } : {}),
+        },
+        20_000,
+      )
+      .catch((): PageYouTubeStreams | null => null),
+    rpc.call<PageYouTubeStreams>('player.streams').catch(
+      (): PageYouTubeStreams => ({
+        videoId,
+        muxed: [],
+        adaptiveVideo: [],
+        adaptiveAudio: [],
+      }),
+    ),
   ]);
 
-  let currentPage = page;
-  const hasInnertube =
-    Boolean(innertubeRes) &&
-    (innertubeRes!.muxed.length > 0 ||
-      (innertubeRes!.adaptiveVideo.length > 0 && innertubeRes!.adaptiveAudio.length > 0));
-
-  if (
-    !hasInnertube &&
-    currentPage.muxed.length === 0 &&
-    (currentPage.adaptiveVideo.length === 0 || currentPage.adaptiveAudio.length === 0) &&
-    videoElement
-  ) {
-    const wasPaused = videoElement.paused;
-    const prevMuted = videoElement.muted;
-    const prevTime = videoElement.currentTime;
-    if (wasPaused) {
-      try {
-        videoElement.muted = true;
-        await videoElement.play().catch(() => {});
-        const deadline = Date.now() + 2600;
-        while (Date.now() < deadline) {
-          throwIfAborted(signal);
-          await new Promise((r) => window.setTimeout(r, 320));
-          currentPage = await rpc.call<PageYouTubeStreams>('player.streams');
-          if (
-            currentPage.muxed.length > 0 ||
-            (currentPage.adaptiveVideo.length > 0 && currentPage.adaptiveAudio.length > 0)
-          ) {
-            break;
-          }
-        }
-      } finally {
-        videoElement.pause();
-        videoElement.muted = prevMuted;
-        if (Math.abs(videoElement.currentTime - prevTime) > 0.5) {
-          videoElement.currentTime = prevTime;
-        }
-      }
-    }
-  }
-  return { innertube: innertubeRes, page: currentPage };
+  return { innertube: innertubeRes, page };
 }
 
 interface BilibiliPlayUrlResponse {
@@ -488,17 +484,29 @@ async function fetchBilibiliWbiKeys(): Promise<WbiKeys | null> {
   }
 }
 
+const BILIBILI_QN: Record<Exclude<DownloadQuality, 'auto'>, number> = {
+  '1080': 80,
+  '720': 64,
+  '480': 32,
+  '360': 16,
+};
+
+function bilibiliQn(quality?: DownloadQuality): number {
+  return quality && quality !== 'auto' ? BILIBILI_QN[quality] : 64;
+}
+
 async function fetchBilibiliPlayUrl(
   bvid: string,
   cid: string,
   fnval: number,
   keys: WbiKeys | null,
+  qn: number,
 ): Promise<BilibiliPlayUrlResponse | null> {
   const api = 'https://api.bilibili.com/x/player/wbi/playurl';
   const params = {
     bvid,
     cid,
-    qn: '64',
+    qn: String(qn),
     fnval: String(fnval),
     fourk: '0',
     platform: fnval === 1 ? 'html5' : 'pc',
@@ -523,18 +531,130 @@ interface ResolvedMediaPlan {
   mediaType: 'muxed' | 'dash';
   videoUrl: string;
   videoMime: string;
+  videoHeight?: number;
   videoLength?: number;
   audioUrl?: string;
   audioMime?: string;
   audioLength?: number;
   useQueryRange: boolean;
   credentials: RequestCredentials;
+  videoSourceClient?: string;
+  audioSourceClient?: string;
   preferBackgroundFetch?: boolean;
 }
 
-async function resolveYouTubePlans(params: DownloadVideoParams): Promise<ResolvedMediaPlan[]> {
-  const { videoId, rpc, videoElement, signal } = params;
-  const { innertube, page } = await resolveYouTubeStreams(videoId, rpc, videoElement, signal);
+// WebPO 系客户端的 GVS 请求需要 pot 参数（Web 播放器本身也属于 WEB）
+const WEB_PO_TOKEN_CLIENTS = new Set([
+  'MWEB',
+  'WEB',
+  'WEB_SAFARI',
+  'WEB_EMBEDDED_PLAYER',
+  'WEB_MUSIC',
+  'WEB_CREATOR',
+  'TVHTML5',
+  'TVHTML5_SIMPLY',
+]);
+
+function withPoToken(url: string, poToken?: string, sourceClient?: string): string {
+  if (!poToken) return url;
+  if (sourceClient && !WEB_PO_TOKEN_CLIENTS.has(sourceClient)) return url;
+  if (/[?&]pot=/.test(url)) return url;
+  const separator = url.includes('?') ? '&' : '?';
+  return `${url}${separator}pot=${encodeURIComponent(poToken)}`;
+}
+
+async function fetchPagePoTokens(
+  rpc: PageRpcClient,
+  videoId: string,
+  signal?: AbortSignal,
+): Promise<PagePoTokenResult | null> {
+  throwIfAborted(signal);
+  try {
+    return await rpc.call<PagePoTokenResult>(
+      'player.poToken',
+      { videoId } satisfies PagePoTokenParams,
+      15_000,
+    );
+  } catch {
+    return null;
+  }
+}
+
+function planSourceClient(plan: ResolvedMediaPlan): string | undefined {
+  return plan.videoSourceClient ?? plan.audioSourceClient;
+}
+
+function planNeedsPoToken(plan: ResolvedMediaPlan): boolean {
+  const client = planSourceClient(plan);
+  return Boolean(client && WEB_PO_TOKEN_CLIENTS.has(client));
+}
+
+/** 用一个小的 range 请求探测哪一份 Token 对当前网络/会话有效 */
+async function selectWorkingPoToken(
+  plans: ResolvedMediaPlan[],
+  tokens: PagePoTokenEntry[],
+  signal?: AbortSignal,
+): Promise<PagePoTokenEntry | null> {
+  if (tokens.length === 0) return null;
+
+  const clientPriority: Record<string, number> = {
+    MWEB: 0,
+    WEB_EMBEDDED_PLAYER: 1,
+    WEB_SAFARI: 2,
+    WEB: 3,
+    TVHTML5: 4,
+    TVHTML5_SIMPLY: 5,
+  };
+  const probePlans = plans
+    .filter(
+      (plan) =>
+        planNeedsPoToken(plan) &&
+        !plan.videoUrl.includes('sabr=1') &&
+        !plan.videoUrl.includes('yt-ump'),
+    )
+    .sort((a, b) => {
+      const aMuxed = a.mediaType === 'muxed' ? 0 : 1;
+      const bMuxed = b.mediaType === 'muxed' ? 0 : 1;
+      if (aMuxed !== bMuxed) return aMuxed - bMuxed;
+      const aClient = clientPriority[planSourceClient(a) ?? ''] ?? 9;
+      const bClient = clientPriority[planSourceClient(b) ?? ''] ?? 9;
+      return aClient - bClient;
+    })
+    .slice(0, 3);
+  if (probePlans.length === 0) return null;
+
+  for (const entry of tokens) {
+    for (const plan of probePlans) {
+      throwIfAborted(signal);
+      const url = withPoToken(plan.videoUrl, entry.token, planSourceClient(plan));
+      if (await probeUrlReadable(url, signal)) return entry;
+    }
+  }
+  return null;
+}
+
+function applyPoToken(
+  plan: ResolvedMediaPlan,
+  token?: PagePoTokenEntry | null,
+): ResolvedMediaPlan {
+  if (!token) return plan;
+  return {
+    ...plan,
+    videoUrl: withPoToken(plan.videoUrl, token.token, plan.videoSourceClient),
+    ...(plan.audioUrl
+      ? { audioUrl: withPoToken(plan.audioUrl, token.token, plan.audioSourceClient) }
+      : {}),
+  };
+}
+
+async function resolveYouTubePlans(
+  params: DownloadVideoParams,
+  visitorData?: string,
+): Promise<ResolvedMediaPlan[]> {
+  const { videoId, rpc } = params;
+  const { innertube, page } = await resolveYouTubeStreams(videoId, rpc, visitorData);
+  const targetHeight =
+    params.quality === undefined ? undefined : downloadQualityTargetHeight(params.quality);
 
   const plans: ResolvedMediaPlan[] = [];
   const addFromStreams = (streams: PageYouTubeStreams | null, preferBg: boolean): void => {
@@ -544,23 +664,32 @@ async function resolveYouTubePlans(params: DownloadVideoParams): Promise<Resolve
         mediaType: 'muxed',
         videoUrl: muxed.url,
         videoMime: muxed.mime || 'video/mp4',
+        ...(muxed.height ? { videoHeight: muxed.height } : {}),
         ...(muxed.contentLength ? { videoLength: muxed.contentLength } : {}),
         useQueryRange: true,
         credentials: 'omit',
+        videoSourceClient: muxed.sourceClient ?? 'WEB',
         preferBackgroundFetch: preferBg,
       });
     }
-    for (const adaptive of rankYouTubeAdaptive(streams.adaptiveVideo, streams.adaptiveAudio)) {
+    for (const adaptive of rankYouTubeAdaptive(
+      streams.adaptiveVideo,
+      streams.adaptiveAudio,
+      targetHeight,
+    )) {
       plans.push({
         mediaType: 'dash',
         videoUrl: adaptive.video.url,
         videoMime: adaptive.video.mime || 'video/mp4',
+        ...(adaptive.video.height ? { videoHeight: adaptive.video.height } : {}),
         ...(adaptive.video.contentLength ? { videoLength: adaptive.video.contentLength } : {}),
         audioUrl: adaptive.audio.url,
         audioMime: adaptive.audio.mime || 'audio/mp4',
         ...(adaptive.audio.contentLength ? { audioLength: adaptive.audio.contentLength } : {}),
         useQueryRange: true,
         credentials: 'omit',
+        videoSourceClient: adaptive.video.sourceClient ?? 'WEB',
+        audioSourceClient: adaptive.audio.sourceClient ?? 'WEB',
         preferBackgroundFetch: preferBg,
       });
     }
@@ -568,7 +697,24 @@ async function resolveYouTubePlans(params: DownloadVideoParams): Promise<Resolve
 
   addFromStreams(innertube, true);
   addFromStreams(page, true);
+  plans.sort((a, b) => planQualityScore(a, targetHeight) - planQualityScore(b, targetHeight));
   return plans;
+}
+
+/**
+ * 自动模式：720p mp4 优先，其次 1080p / 480p / 360p，同档优先 muxed（少一次合并）。
+ * 指定分辨率：按目标高度匹配，mp4 略优先。
+ */
+function planQualityScore(plan: ResolvedMediaPlan, targetHeight?: number): number {
+  const height = plan.videoHeight ?? 0;
+  const mp4 = plan.videoMime.includes('mp4') ? 0 : 1;
+  const muxed = plan.mediaType === 'muxed' ? 0 : 1;
+  if (targetHeight) {
+    return qualityMatchScore(height, targetHeight) + (mp4 ? 40 : 0) + (muxed ? 5 : 0);
+  }
+  const tier =
+    height === 720 ? 0 : height === 1080 ? 1 : height === 480 ? 2 : height === 360 ? 3 : 4;
+  return mp4 * 100 + tier * 10 + muxed;
 }
 
 async function resolveBilibiliPlan(params: DownloadVideoParams): Promise<ResolvedMediaPlan> {
@@ -577,8 +723,10 @@ async function resolveBilibiliPlan(params: DownloadVideoParams): Promise<Resolve
     throw new Error('缺少 B 站分 P 编号（cid），请刷新页面重试');
   }
 
+  const quality = params.quality ?? 'auto';
+  const targetQn = bilibiliQn(quality);
   const keys = await fetchBilibiliWbiKeys();
-  const mp4Resp = await fetchBilibiliPlayUrl(videoId, cid, 1, keys);
+  const mp4Resp = await fetchBilibiliPlayUrl(videoId, cid, 1, keys, targetQn);
   const durlList = mp4Resp?.data?.durl ?? [];
   for (const item of durlList) {
     const candidates = [item.url, ...(item.backup_url ?? [])].filter(
@@ -599,7 +747,7 @@ async function resolveBilibiliPlan(params: DownloadVideoParams): Promise<Resolve
     }
   }
 
-  let dashResp = await fetchBilibiliPlayUrl(videoId, cid, 16, keys);
+  let dashResp = await fetchBilibiliPlayUrl(videoId, cid, 16, keys, targetQn);
   if (!dashResp?.data?.dash) {
     const pagePlayInfo = (await rpc
       .call<BilibiliPlayUrlResponse | null>('bilibili.playInfo')
@@ -610,14 +758,16 @@ async function resolveBilibiliPlan(params: DownloadVideoParams): Promise<Resolve
   const dashVideos = dashResp?.data?.dash?.video ?? [];
   const dashAudios = dashResp?.data?.dash?.audio ?? [];
   if (dashVideos.length > 0 && dashAudios.length > 0) {
+    const qnDistance = (id: number | undefined): number => {
+      const value = id ?? targetQn;
+      return Math.abs(value - targetQn) + (value > targetQn ? 10 : 0);
+    };
     const sortedVideos = [...dashVideos].sort((a, b) => {
+      const distance = qnDistance(a.id) - qnDistance(b.id);
+      if (distance !== 0) return distance;
       const aAvc = a.codecs?.startsWith('avc1') ? 1 : 0;
       const bAvc = b.codecs?.startsWith('avc1') ? 1 : 0;
-      if (aAvc !== bAvc) return bAvc - aAvc;
-      const aFit = (a.id ?? 80) <= 64 ? 1 : 0;
-      const bFit = (b.id ?? 80) <= 64 ? 1 : 0;
-      if (aFit !== bFit) return bFit - aFit;
-      return (b.id ?? 0) - (a.id ?? 0);
+      return bAvc - aAvc;
     });
     const pickedV = sortedVideos[0]!;
     const pickedA = dashAudios[dashAudios.length - 1] ?? dashAudios[0]!;
@@ -646,6 +796,7 @@ async function resolveBilibiliPlan(params: DownloadVideoParams): Promise<Resolve
           mediaType: 'dash',
           videoUrl: vUrl,
           videoMime: (pickedV.mimeType ?? pickedV.mime_type ?? 'video/mp4').split(';')[0]!,
+          ...(pickedV.height ? { videoHeight: pickedV.height } : {}),
           audioUrl: aUrl,
           audioMime: (pickedA.mimeType ?? pickedA.mime_type ?? 'audio/mp4').split(';')[0]!,
           useQueryRange: false,
@@ -770,7 +921,7 @@ async function executePlanViaContentScript(
 
 export async function downloadVideoToOffline(
   params: DownloadVideoParams,
-): Promise<{ id: string; totalBytes: number }> {
+): Promise<{ id: string; totalBytes: number; videoHeight?: number }> {
   const {
     site,
     videoId,
@@ -782,6 +933,7 @@ export async function downloadVideoToOffline(
     language,
     cues,
     videoElement,
+    rpc,
     signal,
     onProgress,
   } = params;
@@ -806,27 +958,50 @@ export async function downloadVideoToOffline(
     mediaType: plan.mediaType,
     videoMime: plan.videoMime,
     ...(plan.audioMime ? { audioMime: plan.audioMime } : {}),
+    ...(plan.videoHeight ? { videoHeight: plan.videoHeight } : {}),
     ...(thumbDataUrl ? { thumbDataUrl } : {}),
   });
 
   if (site === 'youtube') {
-    const plans = await resolveYouTubePlans(params);
+    onProgress?.({ progress: 0.02, loadedBytes: 0, totalBytes: 0, statusText: '获取播放凭证…' });
+    const tokenResult = await fetchPagePoTokens(rpc, videoId, signal);
+    throwIfAborted(signal);
+    const tokens = tokenResult?.tokens ?? [];
+
+    const plans = await resolveYouTubePlans(params, tokenResult?.visitorData);
+    throwIfAborted(signal);
     if (plans.length === 0) {
-      throw new Error('未能获取 YouTube 视频流地址，请先播放视频 1 秒后再试');
+      throw new Error(
+        tokens.length === 0
+          ? '未能获取 YouTube 视频流地址，且页面无法生成 PO Token'
+          : '未能获取 YouTube 视频流地址（当前可能仅提供 SABR 会话流）',
+      );
     }
 
+    onProgress?.({ progress: 0.03, loadedBytes: 0, totalBytes: 0, statusText: '校验播放凭证…' });
+    const token = await selectWorkingPoToken(plans, tokens, signal);
+    throwIfAborted(signal);
+
     let lastError: Error | null = null;
+    let attempted = 0;
     for (const plan of plans) {
       throwIfAborted(signal);
-      const meta = buildMeta(plan);
+      const effective = applyPoToken(plan, token);
+      const meta = buildMeta(effective);
+      attempted += 1;
       try {
-        return await executePlanViaBackground(meta, plan, signal, onProgress);
+        const result = await executePlanViaBackground(meta, effective, signal, onProgress);
+        return { ...result, ...(effective.videoHeight ? { videoHeight: effective.videoHeight } : {}) };
       } catch (err) {
         if ((err as Error).name === 'AbortError') throw err;
         lastError = err as Error;
         try {
-          if (await probeUrlReadable(plan.videoUrl, signal)) {
-            return await executePlanViaContentScript(meta, plan, signal, onProgress);
+          if (await probeUrlReadable(effective.videoUrl, signal)) {
+            const result = await executePlanViaContentScript(meta, effective, signal, onProgress);
+            return {
+              ...result,
+              ...(effective.videoHeight ? { videoHeight: effective.videoHeight } : {}),
+            };
           }
         } catch (csErr) {
           if ((csErr as Error).name === 'AbortError') throw csErr;
@@ -834,10 +1009,21 @@ export async function downloadVideoToOffline(
         }
       }
     }
-    throw lastError ?? new Error('YouTube 视频流下载失败');
+
+    const tokenDetail =
+      tokens.length === 0
+        ? '未生成 PO Token'
+        : token
+          ? `PO Token 有效（${token.binding} 绑定）`
+          : 'PO Token 校验失败';
+    const detail = `已尝试 ${attempted} 个流，${tokenDetail}`;
+    throw lastError
+      ? new Error(`${lastError.message}（${detail}）`)
+      : new Error(`YouTube 视频流下载失败（${detail}）`);
   }
 
   const plan = await resolveBilibiliPlan(params);
   throwIfAborted(signal);
-  return executePlanViaContentScript(buildMeta(plan), plan, signal, onProgress);
+  const result = await executePlanViaContentScript(buildMeta(plan), plan, signal, onProgress);
+  return { ...result, ...(plan.videoHeight ? { videoHeight: plan.videoHeight } : {}) };
 }

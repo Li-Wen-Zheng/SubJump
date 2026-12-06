@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties, DragEvent as ReactDragEvent } from 'react';
 import {
   AutoPause,
   CueIndex,
@@ -12,18 +13,31 @@ import {
 import { browser } from 'wxt/browser';
 import { bindShortcuts } from '@/content/shortcuts';
 import { downloadText } from '@/shared/download';
+import { exportOfflineVideoToFolder } from '@/media/folder-export';
 import {
+  pickExportFolder,
+  requestDirectoryPermission,
+  supportsDirectoryPicker,
+} from '@/shared/fs-access';
+import {
+  clearPlaybackProgress,
   commitOfflineVideo,
   deleteOfflineVideo,
   formatBytes,
+  getExportFolderHandle,
+  getOfflineVideo,
+  getPlaybackProgress,
   listOfflineVideos,
   loadOfflineVideoMedia,
+  saveExportFolderHandle,
   saveLocalMediaToOffline,
+  savePlaybackProgress,
   type OfflineVideoRecord,
 } from '@/storage/offline-videos';
 import {
   DEFAULT_SETTINGS,
   loadSettings,
+  patchSettings,
   resolveShortcuts,
   shortcutToLabel,
   watchSettings,
@@ -124,9 +138,58 @@ ${PAGE_STYLES}
 
 .lib-player-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1.55fr) minmax(320px, 420px);
+  grid-template-columns: minmax(0, 1fr) clamp(340px, 30vw, 560px);
   gap: 16px;
-  align-items: start;
+  align-items: stretch;
+}
+.lib-player-main {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  min-height: 0;
+}
+@media (min-width: 961px) {
+  .lib-page.is-player {
+    max-width: none;
+    margin: 0;
+    height: 100vh;
+    padding: 12px 16px 16px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .lib-page.is-player > .pg-card { flex: none; }
+  .lib-page.is-player .pg-header-bar { flex: none; margin-bottom: 12px; padding: 8px 14px; }
+  .lib-page.is-player .lib-player-layout { flex: 1; min-height: 0; }
+  .lib-page.is-player .lib-stage { flex: 1; min-height: 0; }
+  .lib-page.is-player .lib-video {
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    object-fit: contain;
+  }
+  .lib-page.is-player .lib-video-info {
+    margin-top: 0;
+    flex: none;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    padding: 10px 14px;
+  }
+  .lib-page.is-player .lib-video-head { flex: 1 1 240px; min-width: 0; }
+  .lib-page.is-player .lib-video-title {
+    margin: 0 0 2px;
+    font-size: 14px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .lib-page.is-player .lib-video-info .pg-note { margin: 0; }
+  .lib-page.is-player .lib-video-info .pg-actions { margin: 0 0 0 auto; }
+  .lib-page.is-player .lib-video-info .pg-btn { padding: 4px 11px; font-size: 12px; }
+  .lib-page.is-player .lib-sidebar { height: auto; min-height: 0; }
 }
 @media (max-width: 960px) {
   .lib-player-layout { grid-template-columns: 1fr; }
@@ -201,6 +264,7 @@ ${PAGE_STYLES}
   overflow: hidden;
 }
 .lib-sb-head {
+  position: relative;
   padding: 10px 12px;
   border-bottom: 1px solid var(--pg-border);
   display: flex;
@@ -208,7 +272,52 @@ ${PAGE_STYLES}
   gap: 8px;
 }
 .lib-sb-head-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.lib-sb-list { flex: 1; overflow-y: auto; }
+.lib-sb-tools { display: flex; align-items: center; gap: 6px; }
+.lib-font-wrap { position: relative; display: inline-flex; }
+.lib-font-pop {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  z-index: 30;
+  width: 232px;
+  padding: 10px 12px;
+  background: var(--pg-card);
+  border: 1px solid var(--pg-border-strong);
+  border-radius: 12px;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.24), inset 0 1px 0 var(--pg-glass-highlight);
+}
+.lib-font-row { display: flex; align-items: center; gap: 8px; }
+.lib-font-row + .lib-font-row { margin-top: 8px; }
+.lib-font-name { flex: 1; font-size: 12px; color: var(--pg-dim); }
+.lib-font-step {
+  appearance: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--pg-glass-border);
+  border-radius: 7px;
+  background: var(--pg-glass-bg);
+  color: var(--pg-text);
+  font-size: 15px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color 150ms ease, color 150ms ease, transform 150ms ease;
+}
+.lib-font-step:hover:not(:disabled) { border-color: var(--pg-accent); color: var(--pg-accent); }
+.lib-font-step:active:not(:disabled) { transform: scale(0.9); }
+.lib-font-step:disabled { opacity: 0.35; cursor: default; }
+.lib-font-value {
+  min-width: 40px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.lib-font-hint { margin-top: 9px; font-size: 11px; color: var(--pg-dim); }
+.lib-sb-list { flex: 1; min-height: 0; overflow-y: auto; }
 .lib-cue-row {
   padding: 9px 12px;
   border-bottom: 1px solid var(--pg-border);
@@ -230,8 +339,12 @@ ${PAGE_STYLES}
   color: var(--pg-dim);
   margin-bottom: 2px;
 }
-.lib-cue-text { font-size: 14px; line-height: 1.48; }
-.lib-cue-trans { font-size: 12.5px; color: var(--pg-dim); margin-top: 2px; }
+.lib-cue-text { font-size: var(--lib-sb-font-size, 14px); line-height: 1.48; }
+.lib-cue-trans {
+  font-size: calc(var(--lib-sb-font-size, 14px) * 0.86);
+  color: var(--pg-dim);
+  margin-top: 2px;
+}
 .lib-sb-dock {
   padding: 8px 10px;
   border-top: 1px solid var(--pg-border);
@@ -290,6 +403,21 @@ ${PAGE_STYLES}
   padding: 14px 16px;
   margin-bottom: 16px;
 }
+.lib-drop-hint {
+  position: fixed;
+  inset: 18px;
+  z-index: 50;
+  border: 2px dashed var(--pg-accent);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--pg-bg) 78%, transparent);
+  color: var(--pg-accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  font-weight: 600;
+  pointer-events: none;
+}
 `;
 
 function formatTime(seconds: number): string {
@@ -330,6 +458,47 @@ function readQueryId(): string | null {
   }
 }
 
+/** 读取本地视频时长；失败时返回 0，不影响导入。 */
+function probeVideoDuration(file: File): Promise<number> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const video = document.createElement('video');
+    let done = false;
+    const finish = (duration: number): void => {
+      if (done) return;
+      done = true;
+      video.removeAttribute('src');
+      video.load();
+      URL.revokeObjectURL(url);
+      resolve(duration);
+    };
+    video.preload = 'metadata';
+    video.onloadedmetadata = () =>
+      finish(Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0);
+    video.onerror = () => finish(0);
+    window.setTimeout(() => finish(0), 8000);
+    video.src = url;
+  });
+}
+
+function pickDroppedImportFiles(files: FileList): {
+  video: File | null;
+  subtitle: File | null;
+} {
+  let video: File | null = null;
+  let subtitle: File | null = null;
+  for (const file of files) {
+    if (!video && file.type.startsWith('video/')) {
+      video = file;
+      continue;
+    }
+    if (!subtitle && /\.(srt|vtt|txt|xml)$/i.test(file.name)) {
+      subtitle = file;
+    }
+  }
+  return { video, subtitle };
+}
+
 export function LibraryApp() {
   useDocumentThemeSync();
   const [records, setRecords] = useState<OfflineVideoRecord[]>([]);
@@ -345,6 +514,15 @@ export function LibraryApp() {
   const [importSubFile, setImportSubFile] = useState<File | null>(null);
   const [importTitle, setImportTitle] = useState('');
   const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState<string>('');
+  const [exportFolderHandle, setExportFolderHandle] =
+    useState<FileSystemDirectoryHandle | null>(null);
+  const [exportProgress, setExportProgress] = useState<{
+    id: string;
+    percent: number;
+    text: string;
+  } | null>(null);
+  const [dragActive, setDragActive] = useState(false);
 
   // 播放器状态
   const [activeMedia, setActiveMedia] = useState<{
@@ -362,14 +540,18 @@ export function LibraryApp() {
   const [autoPauseEnabled, setAutoPauseEnabled] = useState(true);
   const [showTranslation, setShowTranslation] = useState(true);
   const [loopCueId, setLoopCueId] = useState<string | null>(null);
+  const [fontMenuOpen, setFontMenuOpen] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const cueRowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const subUploadRef = useRef<HTMLInputElement | null>(null);
+  const fontMenuRef = useRef<HTMLDivElement | null>(null);
   const autoPauseRef = useRef(new AutoPause());
   const autoPausedRef = useRef(false);
   const hoverPausedRef = useRef(false);
+  const resumeRef = useRef<{ position: number; duration: number } | null>(null);
+  const lastProgressSaveRef = useRef(0);
 
   const pauseForHover = useCallback((): boolean => {
     if (!settings.hoverDictEnabled || !settings.hoverDictAutoPause) return false;
@@ -410,8 +592,24 @@ export function LibraryApp() {
     }
   }, []);
 
+  /** 记录当前播放位置，供下次进入断点续播。 */
+  const saveProgress = useCallback((): void => {
+    if (!activeMedia) return;
+    const video = videoRef.current;
+    if (!video || video.readyState < 1) return;
+    const time = video.currentTime;
+    const duration = video.duration;
+    if (!Number.isFinite(time) || time < 1 || !Number.isFinite(duration) || duration <= 0) {
+      return;
+    }
+    void savePlaybackProgress(activeMedia.record.id, time, duration).catch(() => {});
+  }, [activeMedia]);
+
   useEffect(() => {
     void refreshList();
+    void getExportFolderHandle()
+      .then((handle) => setExportFolderHandle(handle))
+      .catch(() => setExportFolderHandle(null));
     void loadSettings().then((loaded) => {
       setSettings(loaded);
       setAutoPauseEnabled(loaded.autoPauseEnabled);
@@ -429,6 +627,7 @@ export function LibraryApp() {
   }, [refreshList]);
 
   const navigateTo = (id: string | null): void => {
+    saveProgress();
     const url = new URL(location.href);
     if (id) url.searchParams.set('id', id);
     else url.searchParams.delete('id');
@@ -437,6 +636,7 @@ export function LibraryApp() {
     setCueSearch('');
     setLoopCueId(null);
     setCurrentIndex(-1);
+    setFontMenuOpen(false);
   };
 
   useEffect(() => {
@@ -450,8 +650,13 @@ export function LibraryApp() {
     }
 
     setLoadingMedia(true);
-    void loadOfflineVideoMedia(selectedId)
-      .then((loaded) => {
+    resumeRef.current = null;
+    lastProgressSaveRef.current = 0;
+    void Promise.all([
+      loadOfflineVideoMedia(selectedId),
+      getPlaybackProgress(selectedId).catch(() => null),
+    ])
+      .then(([loaded, progress]) => {
         if (revoked) return;
         if (!loaded) {
           setActiveMedia(null);
@@ -460,6 +665,7 @@ export function LibraryApp() {
         }
         vUrl = URL.createObjectURL(loaded.videoBlob);
         if (loaded.audioBlob) aUrl = URL.createObjectURL(loaded.audioBlob);
+        resumeRef.current = progress;
         setActiveMedia({
           record: loaded.record,
           videoUrl: vUrl,
@@ -573,6 +779,38 @@ export function LibraryApp() {
     setPlaybackRate(rate);
   }, []);
 
+  /** 快捷调整视频内字幕 / 右侧字幕字号，并同步到全局设置。 */
+  const adjustFontSize = useCallback(
+    (target: 'overlay' | 'sidebar', delta: number): void => {
+      const key = target === 'overlay' ? 'overlayFontSize' : 'sidebarFontSize';
+      const min = target === 'overlay' ? 14 : 12;
+      const max = target === 'overlay' ? 36 : 24;
+      const current = settings[key];
+      const next = Math.min(max, Math.max(min, current + delta));
+      if (next === current) return;
+      const patch = target === 'overlay' ? { overlayFontSize: next } : { sidebarFontSize: next };
+      setSettings((prev) => ({ ...prev, ...patch }));
+      void patchSettings(patch);
+    },
+    [settings],
+  );
+
+  useEffect(() => {
+    if (!fontMenuOpen) return;
+    const onPointerDown = (event: PointerEvent): void => {
+      if (!fontMenuRef.current?.contains(event.target as Node)) setFontMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setFontMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [fontMenuOpen]);
+
   const toggleAutoPause = useCallback(() => {
     const next = !autoPauseEnabled;
     setAutoPauseEnabled(next);
@@ -618,6 +856,14 @@ export function LibraryApp() {
 
         syncAudioToVideo(false);
 
+        if (!video.paused) {
+          const now = performance.now();
+          if (now - lastProgressSaveRef.current >= 4000) {
+            lastProgressSaveRef.current = now;
+            void savePlaybackProgress(activeMedia.record.id, time, video.duration).catch(() => {});
+          }
+        }
+
         if (loopCueId) {
           const looping = cueIndex.cues.find((c) => c.id === loopCueId);
           if (looping && time >= looping.end - 0.03) {
@@ -635,6 +881,24 @@ export function LibraryApp() {
     raf = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(raf);
   }, [activeMedia, cueIndex, loopCueId, autoPauseEnabled, syncAudioToVideo]);
+
+  // 页面隐藏或关闭时立即保存播放进度
+  useEffect(() => {
+    if (!activeMedia) return;
+    const flush = (): void => saveProgress();
+    const onVisibility = (): void => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    window.addEventListener('pagehide', flush);
+    window.addEventListener('popstate', flush);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      window.removeEventListener('popstate', flush);
+      document.removeEventListener('visibilitychange', onVisibility);
+      flush();
+    };
+  }, [activeMedia, saveProgress]);
 
   // 自动滚动跟随当前句
   useEffect(() => {
@@ -678,7 +942,69 @@ export function LibraryApp() {
     setStatusMessage(`已下载字幕：${filename}`);
   };
 
+  const handlePickExportFolder = async (): Promise<void> => {
+    try {
+      const handle = await pickExportFolder();
+      const permission = await requestDirectoryPermission(handle, 'readwrite');
+      await saveExportFolderHandle(handle);
+      setExportFolderHandle(handle);
+      setStatusMessage(
+        permission === 'granted'
+          ? `导出文件夹已设为：${handle.name}`
+          : '已选择文件夹，但未获得写入权限；请在设置页重新授权。',
+      );
+    } catch (error) {
+      if ((error as Error).name === 'AbortError') {
+        setStatusMessage(
+          '已取消选择。提示：Chrome 不允许直接选择「下载」「桌面」「文档」根目录，请先新建一个子文件夹再选。',
+        );
+        return;
+      }
+      setStatusMessage(`选择导出文件夹失败：${(error as Error).message}`);
+    }
+  };
+
   const handleExportVideo = async (id: string): Promise<void> => {
+    if (exportProgress) return;
+
+    if (exportFolderHandle) {
+      // 先申请权限，保证仍处于按钮点击的用户手势内
+      const permission = await requestDirectoryPermission(exportFolderHandle, 'readwrite');
+      if (permission === 'granted') {
+        const record = records.find((item) => item.id === id) ?? (await getOfflineVideo(id));
+        if (!record) {
+          setStatusMessage('未找到该离线视频，可能已被删除。');
+          return;
+        }
+        setExportProgress({ id, percent: 0, text: '准备写入导出文件夹…' });
+        try {
+          const result = await exportOfflineVideoToFolder(record, exportFolderHandle, (progress) => {
+            const percent =
+              progress.totalBytes > 0
+                ? Math.min(99, Math.round((progress.loadedBytes / progress.totalBytes) * 100))
+                : 0;
+            setExportProgress({
+              id,
+              percent,
+              text: `正在写入 ${progress.fileName}… ${percent}%`,
+            });
+          });
+          setStatusMessage(
+            `已导出到「${result.folderName}」：${result.files.join('、')}（${formatBytes(result.totalBytes)}）`,
+          );
+          return;
+        } catch (error) {
+          setStatusMessage(
+            `写入导出文件夹失败：${(error as Error).message}，已回退到浏览器默认下载目录。`,
+          );
+        } finally {
+          setExportProgress(null);
+        }
+      } else {
+        setStatusMessage('导出文件夹未授权，已改用浏览器默认下载目录；可在设置页点击「重新授权」。');
+      }
+    }
+
     const loaded = await loadOfflineVideoMedia(id);
     if (!loaded) return;
     const base = sanitizeDownloadFilename(loaded.record.title || loaded.record.videoId);
@@ -695,8 +1021,8 @@ export function LibraryApp() {
 
   const handleDelete = async (record: OfflineVideoRecord): Promise<void> => {
     if (!window.confirm(`确认从本地离线库删除「${record.title}」？`)) return;
-    await deleteOfflineVideo(record.id);
     if (selectedId === record.id) navigateTo(null);
+    await deleteOfflineVideo(record.id);
     await refreshList();
     setStatusMessage('已删除离线视频。');
   };
@@ -723,6 +1049,7 @@ export function LibraryApp() {
   const handleImportLocal = async (): Promise<void> => {
     if (!importVideoFile) return;
     setImporting(true);
+    setImportProgress('正在读取视频信息…');
     try {
       let cues: Cue[] = [];
       if (importSubFile) {
@@ -732,24 +1059,51 @@ export function LibraryApp() {
       const title =
         importTitle.trim() || importVideoFile.name.replace(/\.[^.]+$/, '') || '本地视频';
       const id = `local:${Date.now().toString(36)}`;
+      const duration = await probeVideoDuration(importVideoFile);
+      setImportProgress('正在写入离线库…');
       const saved = await saveLocalMediaToOffline({
         id,
         title,
-        duration: 0,
+        duration,
         cues,
         videoFile: importVideoFile,
+        onProgress: (loadedBytes, totalBytes) => {
+          const percent =
+            totalBytes > 0 ? Math.min(100, Math.round((loadedBytes / totalBytes) * 100)) : 0;
+          setImportProgress(`正在写入离线库 ${percent}%（${formatBytes(loadedBytes)}）`);
+        },
       });
       setImportOpen(false);
       setImportVideoFile(null);
       setImportSubFile(null);
       setImportTitle('');
+      setImportProgress('');
       await refreshList();
       navigateTo(saved.id);
     } catch (err) {
       setStatusMessage(`导入失败：${(err as Error).message}`);
     } finally {
       setImporting(false);
+      setImportProgress('');
     }
+  };
+
+  const handleImportDrop = (event: ReactDragEvent<HTMLElement>): void => {
+    event.preventDefault();
+    setDragActive(false);
+    const { video, subtitle } = pickDroppedImportFiles(event.dataTransfer.files);
+    if (!video && !subtitle) {
+      setStatusMessage('请拖入视频文件（.mp4 / .webm）和字幕文件（.srt / .vtt）。');
+      return;
+    }
+    if (video) {
+      setImportVideoFile(video);
+      if (!importTitle.trim()) setImportTitle(video.name.replace(/\.[^.]+$/, ''));
+    }
+    if (subtitle) setImportSubFile(subtitle);
+    navigateTo(null);
+    setImportOpen(true);
+    setStatusMessage('已载入拖入的文件，确认后点击「保存到本地离线库」。');
   };
 
   const filteredRecords = useMemo(() => {
@@ -777,7 +1131,23 @@ export function LibraryApp() {
       onPointerMove={(event) => handleGlassPointerMove(event, '.pg-btn, .lib-dock-btn')}
     >
       <style>{LIBRARY_STYLES}</style>
-      <main className="lib-page">
+      <main
+        className={`lib-page${selectedId && activeMedia ? ' is-player' : ''}`}
+        onDragOver={(event) => {
+          if (!event.dataTransfer.types.includes('Files')) return;
+          event.preventDefault();
+          setDragActive(true);
+        }}
+        onDragLeave={(event) => {
+          const next = event.relatedTarget;
+          if (next instanceof Node && event.currentTarget.contains(next)) return;
+          setDragActive(false);
+        }}
+        onDrop={handleImportDrop}
+      >
+        {dragActive ? (
+          <div className="lib-drop-hint">松开鼠标，把视频 / 字幕导入离线库</div>
+        ) : null}
         <header className="pg-header-bar">
           <div className="pg-brand">
             <div className="pg-logo">SJ</div>
@@ -794,11 +1164,24 @@ export function LibraryApp() {
               <button className="pg-btn" onClick={() => navigateTo(null)}>
                 ← 返回视频列表
               </button>
-            ) : (
-              <button className="pg-btn" onClick={() => setImportOpen((v) => !v)}>
-                + 导入本地视频
-              </button>
-            )}
+            ) : null}
+            <button
+              className="pg-btn"
+              onClick={() => {
+                if (selectedId) navigateTo(null);
+                setImportOpen(true);
+              }}
+            >
+              + 导入本地视频
+            </button>
+            <button
+              className="pg-btn"
+              disabled={!supportsDirectoryPicker()}
+              onClick={() => void handlePickExportFolder()}
+              title="选择后，离线库的「导出」会直接写入这个文件夹"
+            >
+              {exportFolderHandle ? `导出到：${exportFolderHandle.name}` : '设置导出文件夹'}
+            </button>
             <button className="pg-btn" onClick={() => void browser.runtime.openOptionsPage()}>
               插件设置
             </button>
@@ -808,6 +1191,12 @@ export function LibraryApp() {
         {statusMessage ? (
           <div className="pg-card" style={{ padding: '10px 14px', marginBottom: 14 }}>
             <span>{statusMessage}</span>
+          </div>
+        ) : null}
+
+        {exportProgress ? (
+          <div className="pg-card" style={{ padding: '10px 14px', marginBottom: 14 }}>
+            <span>{exportProgress.text}</span>
           </div>
         ) : null}
 
@@ -823,7 +1212,7 @@ export function LibraryApp() {
             </div>
           ) : (
             <div className="lib-player-layout">
-              <div>
+              <div className="lib-player-main">
                 <div className="lib-stage">
                   <video
                     ref={videoRef}
@@ -831,6 +1220,24 @@ export function LibraryApp() {
                     src={activeMedia.videoUrl}
                     controls
                     playsInline
+                    onLoadedMetadata={() => {
+                      const saved = resumeRef.current;
+                      resumeRef.current = null;
+                      const video = videoRef.current;
+                      if (!saved || !video || saved.position <= 3) return;
+                      const duration =
+                        Number.isFinite(video.duration) && video.duration > 0
+                          ? video.duration
+                          : saved.duration;
+                      if (duration > 0 && saved.position >= duration - 5) {
+                        void clearPlaybackProgress(activeMedia.record.id).catch(() => {});
+                        return;
+                      }
+                      video.currentTime = saved.position;
+                      const audio = audioRef.current;
+                      if (audio && audio.readyState >= 1) audio.currentTime = saved.position;
+                      setStatusMessage(`已从上次离开的 ${formatTime(saved.position)} 继续播放`);
+                    }}
                     onPlay={() => {
                       autoPausedRef.current = false;
                       if (cueIndex && videoRef.current) {
@@ -843,6 +1250,7 @@ export function LibraryApp() {
                       autoPausedRef.current = false;
                       autoPauseRef.current.onPause(byAuto);
                       audioRef.current?.pause();
+                      saveProgress();
                     }}
                     onSeeking={() => {
                       if (cueIndex && videoRef.current) {
@@ -857,6 +1265,10 @@ export function LibraryApp() {
                       syncAudioToVideo(false);
                     }}
                     onVolumeChange={() => syncAudioToVideo(false)}
+                    onEnded={() => {
+                      lastProgressSaveRef.current = 0;
+                      void clearPlaybackProgress(activeMedia.record.id).catch(() => {});
+                    }}
                   />
                   {activeMedia.audioUrl ? (
                     <audio ref={audioRef} src={activeMedia.audioUrl} preload="auto" />
@@ -902,24 +1314,29 @@ export function LibraryApp() {
                 </div>
 
                 <div className="lib-video-info">
-                  <h2 className="lib-video-title">{activeMedia.record.title}</h2>
-                  <div className="pg-note" style={{ marginTop: 0 }}>
-                    {siteLabel(activeMedia.record.site)} ·{' '}
-                    {formatBytes(activeMedia.record.totalBytes)} ·{' '}
-                    {activeMedia.record.cues.length} 句字幕
-                    {activeMedia.record.url ? (
-                      <>
-                        {' · '}
-                        <a
-                          href={activeMedia.record.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          style={{ color: 'var(--pg-accent)' }}
-                        >
-                          原视频链接
-                        </a>
-                      </>
-                    ) : null}
+                  <div className="lib-video-head">
+                    <h2 className="lib-video-title">{activeMedia.record.title}</h2>
+                    <div className="pg-note" style={{ marginTop: 0 }}>
+                      {siteLabel(activeMedia.record.site)}
+                      {activeMedia.record.videoHeight
+                        ? ` · ${activeMedia.record.videoHeight}p`
+                        : ''}{' '}
+                      · {formatBytes(activeMedia.record.totalBytes)} ·{' '}
+                      {activeMedia.record.cues.length} 句字幕
+                      {activeMedia.record.url ? (
+                        <>
+                          {' · '}
+                          <a
+                            href={activeMedia.record.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            style={{ color: 'var(--pg-accent)' }}
+                          >
+                            原视频链接
+                          </a>
+                        </>
+                      ) : null}
+                    </div>
                   </div>
                   <div className="pg-actions">
                     <button
@@ -938,9 +1355,15 @@ export function LibraryApp() {
                     </button>
                     <button
                       className="pg-btn"
+                      disabled={Boolean(exportProgress)}
                       onClick={() => void handleExportVideo(activeMedia.record.id)}
+                      title={
+                        exportFolderHandle
+                          ? `导出到「${exportFolderHandle.name}」`
+                          : '导出视频文件到浏览器默认下载目录'
+                      }
                     >
-                      导出视频文件
+                      {exportProgress ? '导出中…' : '导出视频文件'}
                     </button>
                     <button className="pg-btn" onClick={() => subUploadRef.current?.click()}>
                       导入 / 替换字幕
@@ -967,7 +1390,11 @@ export function LibraryApp() {
                 </div>
               </div>
 
-              <aside className="lib-sidebar" aria-label="离线字幕跳句栏">
+              <aside
+                className="lib-sidebar"
+                aria-label="离线字幕跳句栏"
+                style={{ '--lib-sb-font-size': `${settings.sidebarFontSize}px` } as CSSProperties}
+              >
                 <div className="lib-sb-head">
                   <div className="lib-sb-head-top">
                     <strong>
@@ -977,12 +1404,69 @@ export function LibraryApp() {
                         : `${activeMedia.record.cues.length} 句`}
                       ）
                     </strong>
-                    <button
-                      className={`lib-dock-btn${showTranslation ? ' is-active' : ''}`}
-                      onClick={() => setShowTranslation((v) => !v)}
-                    >
-                      译文
-                    </button>
+                    <div className="lib-sb-tools">
+                      <div className="lib-font-wrap" ref={fontMenuRef}>
+                        <button
+                          className={`lib-dock-btn${fontMenuOpen ? ' is-active' : ''}`}
+                          onClick={() => setFontMenuOpen((open) => !open)}
+                          title="快捷调整视频内字幕与右侧字幕的字号"
+                          aria-expanded={fontMenuOpen}
+                        >
+                          Aa
+                        </button>
+                        {fontMenuOpen ? (
+                          <div className="lib-font-pop" role="dialog" aria-label="字幕字号设置">
+                            <div className="lib-font-row">
+                              <span className="lib-font-name">视频内字幕</span>
+                              <button
+                                className="lib-font-step"
+                                disabled={settings.overlayFontSize <= 14}
+                                onClick={() => adjustFontSize('overlay', -1)}
+                                aria-label="减小视频内字幕"
+                              >
+                                −
+                              </button>
+                              <span className="lib-font-value">{settings.overlayFontSize}px</span>
+                              <button
+                                className="lib-font-step"
+                                disabled={settings.overlayFontSize >= 36}
+                                onClick={() => adjustFontSize('overlay', 1)}
+                                aria-label="增大视频内字幕"
+                              >
+                                +
+                              </button>
+                            </div>
+                            <div className="lib-font-row">
+                              <span className="lib-font-name">右侧字幕</span>
+                              <button
+                                className="lib-font-step"
+                                disabled={settings.sidebarFontSize <= 12}
+                                onClick={() => adjustFontSize('sidebar', -1)}
+                                aria-label="减小右侧字幕"
+                              >
+                                −
+                              </button>
+                              <span className="lib-font-value">{settings.sidebarFontSize}px</span>
+                              <button
+                                className="lib-font-step"
+                                disabled={settings.sidebarFontSize >= 24}
+                                onClick={() => adjustFontSize('sidebar', 1)}
+                                aria-label="增大右侧字幕"
+                              >
+                                +
+                              </button>
+                            </div>
+                            <div className="lib-font-hint">与网页内字幕面板共用字号设置</div>
+                          </div>
+                        ) : null}
+                      </div>
+                      <button
+                        className={`lib-dock-btn${showTranslation ? ' is-active' : ''}`}
+                        onClick={() => setShowTranslation((v) => !v)}
+                      >
+                        译文
+                      </button>
+                    </div>
                   </div>
                   <input
                     className="lib-search"
@@ -1109,6 +1593,10 @@ export function LibraryApp() {
             {importOpen ? (
               <section className="lib-import-panel">
                 <h2 style={{ margin: '0 0 8px', fontSize: 15 }}>导入本地视频到离线库</h2>
+                <p className="pg-note" style={{ marginTop: 0 }}>
+                  选择视频和字幕后会复制进浏览器离线库，之后可逐句跳转、悬停查词，断网也能播放。
+                  也可以直接把视频 / 字幕文件拖到本页任意位置。
+                </p>
                 <div className="pg-grid">
                   <label className="pg-field">
                     <span>视频标题</span>
@@ -1148,6 +1636,11 @@ export function LibraryApp() {
                   <button className="pg-btn" onClick={() => setImportOpen(false)}>
                     取消
                   </button>
+                  {importing && importProgress ? (
+                    <span className="pg-note" style={{ marginTop: 0 }}>
+                      {importProgress}
+                    </span>
+                  ) : null}
                 </div>
               </section>
             ) : null}
@@ -1196,6 +1689,7 @@ export function LibraryApp() {
                         {item.title}
                       </div>
                       <div className="lib-card-meta">
+                        {item.videoHeight ? `${item.videoHeight}p · ` : ''}
                         {item.cues.length} 句字幕 · {formatBytes(item.totalBytes)} ·{' '}
                         {new Date(item.updatedAt).toLocaleDateString()}
                       </div>
@@ -1213,10 +1707,15 @@ export function LibraryApp() {
                         </button>
                         <button
                           className="pg-btn"
+                          disabled={Boolean(exportProgress)}
                           onClick={() => void handleExportVideo(item.id)}
-                          title="导出视频文件到本地磁盘"
+                          title={
+                            exportFolderHandle
+                              ? `导出到「${exportFolderHandle.name}」`
+                              : '导出视频文件到浏览器默认下载目录'
+                          }
                         >
-                          导出
+                          {exportProgress?.id === item.id ? '导出中…' : '导出'}
                         </button>
                         <button
                           className="pg-btn danger"

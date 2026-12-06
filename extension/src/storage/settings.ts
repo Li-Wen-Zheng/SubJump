@@ -1,5 +1,5 @@
 import { browser } from 'wxt/browser';
-import type { Site, TranslationEngineId } from '@subjump/core';
+import { isDownloadQuality, type DownloadQuality, type Site, type TranslationEngineId } from '@subjump/core';
 
 export const SETTINGS_KEY = 'subjump.settings.v1';
 export const TRANSLATION_CACHE_KEY = 'subjump.translationCache.v1';
@@ -61,6 +61,7 @@ export interface Settings {
   hoverDictEnabled: boolean;
   hoverDictAutoPause: boolean;
   hoverDictAutoPlay: boolean;
+  downloadQuality: DownloadQuality;
   theme: 'auto' | 'dark' | 'light';
 }
 
@@ -130,6 +131,7 @@ export const DEFAULT_SETTINGS: Settings = {
   hoverDictEnabled: true,
   hoverDictAutoPause: true,
   hoverDictAutoPlay: true,
+  downloadQuality: 'auto',
   theme: 'auto',
 };
 
@@ -209,6 +211,9 @@ function normalizeSettings(raw: unknown): Settings {
     hoverDictEnabled: input.hoverDictEnabled !== false,
     hoverDictAutoPause: input.hoverDictAutoPause !== false,
     hoverDictAutoPlay: input.hoverDictAutoPlay !== false,
+    downloadQuality: isDownloadQuality(input.downloadQuality)
+      ? input.downloadQuality
+      : DEFAULT_SETTINGS.downloadQuality,
     engine: (input.engine && input.engine in ENGINE_LABELS ? input.engine : DEFAULT_SETTINGS.engine) as TranslationEngineId,
     theme: input.theme === 'dark' || input.theme === 'light' ? input.theme : 'auto',
     shortcutPreset: input.shortcutPreset === 'lr' ? 'lr' : 'bilibili-safe',

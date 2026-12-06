@@ -40,7 +40,9 @@ export type PageMethod =
   | 'player.info'
   | 'player.hookedUrl'
   | 'player.streams'
+  | 'player.innertubeStreams'
   | 'player.skipAd'
+  | 'player.poToken'
   | 'bilibili.info'
   | 'bilibili.hookedSubtitle'
   | 'bilibili.playInfo'
@@ -54,6 +56,8 @@ export interface StreamCandidate {
   width?: number;
   height?: number;
   contentLength?: number;
+  /** 产出该流的 Innertube 客户端名，用于判断是否需要附加 PO Token */
+  sourceClient?: string;
 }
 
 export interface PageYouTubeStreams {
@@ -91,6 +95,27 @@ export interface PageTranslateParams {
 export interface PageHookedUrlParams {
   language?: string;
   kind?: string;
+}
+
+/** 页面 WebPoClient 铸造的 PO Token（按不同内容绑定各一份） */
+export interface PagePoTokenParams {
+  videoId: string;
+}
+
+export interface PagePoTokenEntry {
+  binding: 'video' | 'visitor';
+  token: string;
+}
+
+export interface PagePoTokenResult {
+  tokens: PagePoTokenEntry[];
+  visitorData?: string;
+}
+
+/** 在页面上下文请求 Innertube 播放流（同源请求可拿到直链） */
+export interface PageInnertubeStreamsParams {
+  videoId: string;
+  visitorData?: string;
 }
 
 export interface PageBuiltinAvailability {
@@ -204,7 +229,7 @@ export type BackgroundRequest =
   | { type: 'subjump:open-options' }
   | { type: 'subjump:open-library'; videoId?: string }
   | { type: 'subjump:offline-check'; id: string }
-  | { type: 'subjump:yt-innertube-streams'; videoId: string }
+  | { type: 'subjump:yt-innertube-streams'; videoId: string; visitorData?: string }
   | { type: 'subjump:dict-lookup'; word: string }
   | { type: 'subjump:speak'; text: string; rate?: number }
   | { type: 'subjump:speak-stop' };
@@ -235,6 +260,7 @@ export interface OfflinePortStartMeta {
   mediaType: 'muxed' | 'dash';
   videoMime: string;
   audioMime?: string;
+  videoHeight?: number;
   thumbDataUrl?: string;
 }
 

@@ -79,7 +79,10 @@ interface InnertubeFormatRaw {
   contentLength?: unknown;
 }
 
-function parseInnertubeCandidate(raw: InnertubeFormatRaw): StreamCandidate | null {
+function parseInnertubeCandidate(
+  raw: InnertubeFormatRaw,
+  sourceClient: string,
+): StreamCandidate | null {
   if (typeof raw.url !== 'string' || !raw.url) return null;
   const mime = typeof raw.mimeType === 'string' ? raw.mimeType.split(';')[0]!.trim() : 'video/mp4';
   const itag = typeof raw.itag === 'number' ? raw.itag : undefined;
@@ -92,6 +95,7 @@ function parseInnertubeCandidate(raw: InnertubeFormatRaw): StreamCandidate | nul
   return {
     url: raw.url,
     mime,
+    sourceClient,
     ...(itag ? { itag } : {}),
     ...(width ? { width } : {}),
     ...(height ? { height } : {}),
@@ -99,31 +103,84 @@ function parseInnertubeCandidate(raw: InnertubeFormatRaw): StreamCandidate | nul
   };
 }
 
+// YouTube 当前的状态：
+// - tv 客户端需要 Cookie（否则所有格式都会被 DRM 保护），因此请求必须带 credentials
+// - visionos 自 2026.09 起媒体请求开始 403
+// - mweb 需要 GVS PO Token（由页面播放请求中的 pot 参数提供）
+// 因此按「tv → web_embedded → ios_producer → mweb → visionos」顺序合并可用流。
 const INNERTUBE_CLIENTS = [
   {
-    clientName: 'ANDROID_VR',
-    clientVersion: '1.60.19',
-    deviceMake: 'Oculus',
-    deviceModel: 'Quest 3',
-    androidSdkVersion: 32,
-    osName: 'Android',
-    osVersion: '12L',
-    hl: 'en',
-    gl: 'US',
+    clientId: 7,
+    client: {
+      clientName: 'TVHTML5',
+      clientVersion: '5.20260707',
+      deviceMake: 'Samsung',
+      deviceModel: 'UKS9800',
+      osName: 'Tizen',
+      osVersion: '2.4.0',
+      userAgent:
+        'Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1',
+      hl: 'en',
+      gl: 'US',
+    },
   },
   {
-    clientName: 'IOS',
-    clientVersion: '19.45.4',
-    deviceMake: 'Apple',
-    deviceModel: 'iPhone16,2',
-    osName: 'iPhone',
-    osVersion: '18.1.0.22B83',
-    hl: 'en',
-    gl: 'US',
+    clientId: 56,
+    client: {
+      clientName: 'WEB_EMBEDDED_PLAYER',
+      clientVersion: '2.20260708.00.00',
+      userAgent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.5 Safari/605.1.15,gzip(gfe)',
+      hl: 'en',
+      gl: 'US',
+    },
+  },
+  {
+    clientId: 92,
+    client: {
+      clientName: 'IOS_PRODUCER',
+      clientVersion: '0.147.945',
+      deviceMake: 'Apple',
+      deviceModel: 'iPhone16,2',
+      osName: 'iPhone',
+      osVersion: '18.3.2.22D82',
+      userAgent: 'com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
+      hl: 'en',
+      gl: 'US',
+    },
+  },
+  {
+    clientId: 2,
+    client: {
+      clientName: 'MWEB',
+      clientVersion: '2.20260708.05.00',
+      userAgent:
+        'Mozilla/5.0 (iPad; CPU OS 16_7_10 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1,gzip(gfe)',
+      hl: 'en',
+      gl: 'US',
+    },
+  },
+  {
+    clientId: 101,
+    client: {
+      clientName: 'VISIONOS',
+      clientVersion: '1.02',
+      deviceMake: 'Apple',
+      deviceModel: 'RealityDevice17,1',
+      osName: 'visionOS',
+      osVersion: '26.5.23O471',
+      userAgent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15',
+      hl: 'en',
+      gl: 'US',
+    },
   },
 ];
 
-async function fetchYouTubeInnertubeStreams(videoId: string): Promise<PageYouTubeStreams> {
+async function fetchYouTubeInnertubeStreams(
+  videoId: string,
+  visitorData?: string,
+): Promise<PageYouTubeStreams> {
   const muxed: StreamCandidate[] = [];
   const adaptiveVideo: StreamCandidate[] = [];
   const adaptiveAudio: StreamCandidate[] = [];
@@ -132,10 +189,16 @@ async function fetchYouTubeInnertubeStreams(videoId: string): Promise<PageYouTub
     try {
       const response = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-YouTube-Client-Name': String(client.clientId),
+          'X-YouTube-Client-Version': client.client.clientVersion,
+          ...(visitorData ? { 'X-Goog-Visitor-Id': visitorData } : {}),
+        },
         body: JSON.stringify({
           videoId,
-          context: { client },
+          context: { client: client.client },
           contentCheckOk: true,
           racyCheckOk: true,
         }),
@@ -147,21 +210,25 @@ async function fetchYouTubeInnertubeStreams(videoId: string): Promise<PageYouTub
           adaptiveFormats?: InnertubeFormatRaw[];
         };
       };
+      const sourceClient = client.client.clientName;
       for (const fmt of json.streamingData?.formats ?? []) {
-        const c = parseInnertubeCandidate(fmt);
-        if (c && !muxed.some((m) => m.itag === c.itag)) muxed.push(c);
-      }
-      for (const fmt of json.streamingData?.adaptiveFormats ?? []) {
-        const c = parseInnertubeCandidate(fmt);
-        if (!c) continue;
-        if (c.mime.startsWith('audio/')) {
-          if (!adaptiveAudio.some((a) => a.itag === c.itag)) adaptiveAudio.push(c);
-        } else if (c.mime.startsWith('video/')) {
-          if (!adaptiveVideo.some((v) => v.itag === c.itag)) adaptiveVideo.push(c);
+        const c = parseInnertubeCandidate(fmt, sourceClient);
+        if (c && !muxed.some((m) => m.itag === c.itag && m.sourceClient === sourceClient)) {
+          muxed.push(c);
         }
       }
-      if (muxed.length > 0 || (adaptiveVideo.length > 0 && adaptiveAudio.length > 0)) {
-        break;
+      for (const fmt of json.streamingData?.adaptiveFormats ?? []) {
+        const c = parseInnertubeCandidate(fmt, sourceClient);
+        if (!c) continue;
+        if (c.mime.startsWith('audio/')) {
+          if (!adaptiveAudio.some((a) => a.itag === c.itag && a.sourceClient === sourceClient)) {
+            adaptiveAudio.push(c);
+          }
+        } else if (c.mime.startsWith('video/')) {
+          if (!adaptiveVideo.some((v) => v.itag === c.itag && v.sourceClient === sourceClient)) {
+            adaptiveVideo.push(c);
+          }
+        }
       }
     } catch {
       // try next client
@@ -315,6 +382,7 @@ function attachOfflineDownloadPort(port: ReturnType<typeof browser.runtime.conne
       cues: currentMeta.cues,
       mediaType: currentMeta.mediaType,
       videoMime: currentMeta.videoMime,
+      ...(currentMeta.videoHeight ? { videoHeight: currentMeta.videoHeight } : {}),
       videoBytes: stats.videoBytes,
       videoChunks: stats.videoChunks,
       ...(currentMeta.audioMime ? { audioMime: currentMeta.audioMime } : {}),
@@ -485,7 +553,7 @@ export default defineBackground(() => {
     }
 
     if (request.type === 'subjump:yt-innertube-streams') {
-      void fetchYouTubeInnertubeStreams(request.videoId)
+      void fetchYouTubeInnertubeStreams(request.videoId, request.visitorData)
         .then((streams) => sendResponse({ ok: true, texts: [], streams } satisfies BackgroundResponse))
         .catch(() =>
           sendResponse({

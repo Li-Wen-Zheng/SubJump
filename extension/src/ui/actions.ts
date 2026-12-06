@@ -1,3 +1,4 @@
+import type { DownloadQuality } from '@subjump/core';
 import type { OverlayBgMode, Settings, WordHighlightStyle } from '@/storage/settings';
 
 export interface SubjumpActions {
@@ -37,6 +38,7 @@ export interface SubjumpActions {
   setHoverDictEnabled(value: boolean): void;
   setHoverDictAutoPause(value: boolean): void;
   setHoverDictAutoPlay(value: boolean): void;
+  setDownloadQuality(quality: DownloadQuality): void;
   pauseForHover(): boolean;
   resumeFromHover(): void;
   openOptions(): void;

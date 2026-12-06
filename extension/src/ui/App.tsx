@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import { createPortal } from 'react-dom';
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import type { Cue } from '@subjump/core';
+import { DOWNLOAD_QUALITY_OPTIONS } from '@subjump/core';
+import type { Cue, DownloadQuality } from '@subjump/core';
 import { shortcutToLabel } from '@/storage/settings';
 import type { SubjumpActions } from './actions';
 import { DictHoverCard, InteractiveCueWords, useHoverDict } from './DictHoverCard';
@@ -726,6 +727,21 @@ function Sidebar({
             <DownloadIcon size={12} />
             下载字幕
           </button>
+          <select
+            className="sj-quality-select"
+            value={state.downloadQuality}
+            onChange={(event) =>
+              actions.setDownloadQuality(event.target.value as DownloadQuality)
+            }
+            disabled={Boolean(state.videoDownload)}
+            title="选择下载分辨率；下载仍保存到插件离线库"
+          >
+            {DOWNLOAD_QUALITY_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.value === 'auto' ? '自动' : option.label}
+              </option>
+            ))}
+          </select>
           <button
             className={`sj-media-btn${state.videoDownload || state.offlineSaved ? ' is-active' : ''}`}
             onClick={state.videoDownload ? actions.cancelVideoDownload : actions.downloadVideo}
