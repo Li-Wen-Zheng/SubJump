@@ -1,0 +1,1099 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SubJump · 方案 A 素雅自适应黑白版预览</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --page-bg: #f6f7f9;
+      --page-card: #ffffff;
+      --page-border: rgba(15, 23, 42, 0.1);
+      --page-text: #111827;
+      --page-dim: #6b7280;
+      --accent: #2563eb;
+      --accent-soft: rgba(37, 99, 235, 0.09);
+    }
+    :root[data-resolved-theme="dark"] {
+      --page-bg: #0f1115;
+      --page-card: #17191e;
+      --page-border: rgba(255, 255, 255, 0.09);
+      --page-text: #eceff4;
+      --page-dim: #8b94a3;
+      --accent: #60a5fa;
+      --accent-soft: rgba(96, 165, 250, 0.14);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--page-bg);
+      color: var(--page-text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      transition: background 180ms ease, color 180ms ease;
+    }
+
+    /* 顶部控制条 */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: var(--page-card);
+      border-bottom: 1px solid var(--page-border);
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand-logo {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: var(--accent);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 13px;
+    }
+    .brand-title { font-weight: 600; font-size: 15px; }
+    .brand-sub { font-size: 12px; color: var(--page-dim); }
+
+    .seg {
+      display: inline-flex;
+      background: var(--page-bg);
+      border: 1px solid var(--page-border);
+      border-radius: 9px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .seg-btn {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--page-dim);
+      padding: 5px 11px;
+      border-radius: 7px;
+      font-size: 12.5px;
+      cursor: pointer;
+      transition: all 140ms ease;
+    }
+    .seg-btn:hover { color: var(--page-text); }
+    .seg-btn.is-active {
+      background: var(--page-card);
+      color: var(--page-text);
+      font-weight: 600;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+    }
+
+    .wrap {
+      max-width: 1420px;
+      margin: 0 auto;
+      padding: 18px 24px 56px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    /* 参数实验条 */
+    .controls-bar {
+      background: var(--page-card);
+      border: 1px solid var(--page-border);
+      border-radius: 12px;
+      padding: 12px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px 20px;
+    }
+    .ctrl-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      color: var(--page-dim);
+    }
+    .ctrl-item strong { color: var(--page-text); font-weight: 600; }
+    .ctrl-range { width: 92px; accent-color: var(--accent); cursor: pointer; }
+    .ctrl-val { color: var(--accent); font-variant-numeric: tabular-nums; min-width: 34px; font-weight: 600; }
+
+    /* 模拟 YouTube 主区 */
+    .yt-shell {
+      border: 1px solid var(--page-border);
+      border-radius: 14px;
+      overflow: hidden;
+      background: var(--page-bg);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.08);
+    }
+    .yt-nav {
+      height: 44px;
+      padding: 0 16px;
+      background: var(--page-card);
+      border-bottom: 1px solid var(--page-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+    }
+    .yt-brand { display: flex; align-items: center; gap: 8px; font-weight: 700; }
+    .yt-red { width: 22px; height: 15px; border-radius: 4px; background: #ff0033; color: #fff; font-size: 9px; display: grid; place-items: center; }
+    .yt-search-mock {
+      flex: 0 1 360px;
+      height: 28px;
+      border-radius: 999px;
+      border: 1px solid var(--page-border);
+      background: var(--page-bg);
+      padding: 0 12px;
+      display: flex;
+      align-items: center;
+      font-size: 12px;
+      color: var(--page-dim);
+    }
+    .yt-stage {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 390px;
+      gap: 16px;
+      padding: 16px;
+    }
+
+    /* 视频区 */
+    .player-col { display: flex; flex-direction: column; gap: 10px; }
+    .player {
+      position: relative;
+      aspect-ratio: 16 / 9;
+      border-radius: 12px;
+      overflow: hidden;
+      background:
+        radial-gradient(circle at 22% 28%, rgba(255, 255, 255, 0.08), transparent 45%),
+        linear-gradient(135deg, #27303f 0%, #3a4659 48%, #1d2430 100%);
+    }
+    .mock-scene {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+    }
+    .mock-slide {
+      width: 44%;
+      height: 54%;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.09);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      transform: rotate(-3deg) translate(-16%, -4%);
+      padding: 14px;
+      display: flex;
+      align-items: flex-end;
+      color: rgba(255, 255, 255, 0.65);
+      font-size: 12px;
+    }
+    .mock-person {
+      width: 26%;
+      height: 75%;
+      border-radius: 120px 120px 16px 16px;
+      background: rgba(15, 23, 42, 0.42);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      transform: translate(18%, 8%);
+    }
+    .player-mini {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      display: flex;
+      gap: 4px;
+      padding: 4px;
+      border-radius: 999px;
+      background: rgba(18, 20, 24, 0.56);
+      backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      opacity: 0.78;
+      transition: opacity 150ms ease;
+    }
+    .player:hover .player-mini { opacity: 1; }
+    .mini-btn {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: rgba(255, 255, 255, 0.78);
+      width: 28px;
+      height: 28px;
+      border-radius: 999px;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+    }
+    .mini-btn:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
+    .mini-btn.is-active { background: rgba(59, 130, 246, 0.85); color: #fff; }
+
+    .yt-bar {
+      position: absolute;
+      left: 0; right: 0; bottom: 0;
+      height: 44px;
+      padding: 0 14px;
+      background: linear-gradient(to top, rgba(0,0,0,0.68), transparent);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: rgba(255,255,255,0.88);
+      font-size: 12px;
+    }
+    .yt-scrub {
+      position: absolute;
+      left: 12px; right: 12px; bottom: 40px;
+      height: 3px;
+      background: rgba(255,255,255,0.24);
+      border-radius: 999px;
+    }
+    .yt-scrub > div { width: 34%; height: 100%; background: #ff0033; border-radius: 999px; }
+
+    /* ---------- 视频内字幕：低干扰、可自定义背景 ---------- */
+    .sj-overlay {
+      position: absolute;
+      left: 50%;
+      bottom: 58px;
+      transform: translateX(-50%);
+      width: max-content;
+      max-width: 86%;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      transition: all 160ms ease;
+    }
+    .sj-overlay[data-bg="transparent"] {
+      background: transparent;
+      padding: 4px 10px;
+    }
+    .sj-overlay[data-bg="frosted"] {
+      background: rgba(18, 20, 24, var(--ov-opacity, 0.28));
+      backdrop-filter: blur(10px);
+      padding: 7px 16px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+    .sj-overlay[data-bg="soft-pill"] {
+      background: rgba(0, 0, 0, var(--ov-opacity, 0.45));
+      padding: 7px 16px;
+      border-radius: 8px;
+    }
+    .sj-overlay[data-bg="gradient"] {
+      background: linear-gradient(90deg, transparent, rgba(0, 0, 0, var(--ov-opacity, 0.45)) 14%, rgba(0, 0, 0, var(--ov-opacity, 0.45)) 86%, transparent);
+      padding: 7px 28px;
+    }
+
+    .ov-en {
+      font-size: var(--ov-size, 22px);
+      font-weight: 600;
+      line-height: 1.38;
+      color: #ffffff;
+      text-shadow:
+        0 0 2px rgba(0, 0, 0, 0.95),
+        0 1px 4px rgba(0, 0, 0, 0.9),
+        1px 0 3px rgba(0, 0, 0, 0.85),
+        -1px 0 3px rgba(0, 0, 0, 0.85),
+        0 -1px 3px rgba(0, 0, 0, 0.85);
+    }
+    .ov-zh {
+      font-size: calc(var(--ov-size, 22px) * 0.76);
+      font-weight: 500;
+      line-height: 1.38;
+      color: rgba(241, 245, 249, 0.92);
+      text-shadow:
+        0 0 2px rgba(0, 0, 0, 0.95),
+        0 1px 4px rgba(0, 0, 0, 0.9),
+        1px 0 3px rgba(0, 0, 0, 0.85),
+        -1px 0 3px rgba(0, 0, 0, 0.85);
+      transition: filter 150ms ease;
+    }
+    .ov-zh.is-blurred { filter: blur(5px); cursor: help; }
+    .sj-overlay:hover .ov-zh.is-blurred { filter: blur(0); }
+
+    /* 视频内词级主次高亮：克制、清晰、不喧宾夺主 */
+    .w {
+      display: inline;
+      padding: 0 2px;
+      border-radius: 4px;
+      box-decoration-break: clone;
+      -webkit-box-decoration-break: clone;
+      transition: color 120ms ease, background 120ms ease, border-color 120ms ease;
+    }
+    .sj-overlay .w.upcoming {
+      color: rgba(255, 255, 255, 0.56);
+    }
+    .sj-overlay .w.past {
+      color: rgba(255, 255, 255, 0.96);
+    }
+    .sj-overlay[data-hl="underline"] .w.active {
+      color: #93c5fd;
+      border-bottom: 2px solid #60a5fa;
+      border-radius: 0;
+    }
+    .sj-overlay[data-hl="soft-tint"] .w.active {
+      color: #ffffff;
+      background: rgba(59, 130, 246, 0.42);
+    }
+
+    .video-info h2 { margin: 0 0 3px; font-size: 16px; }
+    .video-info p { margin: 0; font-size: 12.5px; color: var(--page-dim); }
+
+    /* ---------- 方案 A 侧栏：中性黑白灰 + 克制蓝点缀 ---------- */
+    .sidebar {
+      --sb-bg: #ffffff;
+      --sb-surface: #fafafa;
+      --sb-hover: #f3f4f6;
+      --sb-border: rgba(15, 23, 42, 0.09);
+      --sb-text: #111827;
+      --sb-passed: #1f2937;
+      --sb-upcoming: #9ca3af;
+      --sb-dim: #6b7280;
+      --sb-accent: #2563eb;
+      --sb-accent-soft: rgba(37, 99, 235, 0.08);
+      --sb-past-bg: rgba(37, 99, 235, 0.04);
+      --sb-current-bg: rgba(37, 99, 235, 0.09);
+      --sb-current-border: rgba(37, 99, 235, 0.28);
+      --sb-word-past: #111827;
+      --sb-word-active-bg: rgba(37, 99, 235, 0.14);
+      --sb-word-active-text: #1d4ed8;
+      --sb-size: 15px;
+
+      height: 540px;
+      border-radius: 14px;
+      background: var(--sb-bg);
+      color: var(--sb-text);
+      border: 1px solid var(--sb-border);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      position: relative;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.05);
+      transition: background 180ms ease, color 180ms ease, border-color 180ms ease;
+    }
+    .sidebar[data-theme="dark"] {
+      --sb-bg: #15171c;
+      --sb-surface: #1b1e25;
+      --sb-hover: #22262f;
+      --sb-border: rgba(255, 255, 255, 0.09);
+      --sb-text: #f3f4f6;
+      --sb-passed: #e5e7eb;
+      --sb-upcoming: #6b7280;
+      --sb-dim: #9ca3af;
+      --sb-accent: #60a5fa;
+      --sb-accent-soft: rgba(96, 165, 250, 0.14);
+      --sb-past-bg: rgba(255, 255, 255, 0.03);
+      --sb-current-bg: rgba(96, 165, 250, 0.12);
+      --sb-current-border: rgba(96, 165, 250, 0.32);
+      --sb-word-past: #f3f4f6;
+      --sb-word-active-bg: rgba(96, 165, 250, 0.22);
+      --sb-word-active-text: #93c5fd;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.36);
+    }
+
+    .sb-head {
+      position: relative;
+      padding: 11px 12px;
+      background: var(--sb-surface);
+      border-bottom: 1px solid var(--sb-border);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: 0 0 auto;
+    }
+    .sb-track {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      background: var(--sb-bg);
+      border: 1px solid var(--sb-border);
+      border-radius: 8px;
+      padding: 4px 8px;
+      font-size: 12.5px;
+    }
+    .sb-track select {
+      width: 100%;
+      border: none;
+      background: transparent;
+      color: var(--sb-text);
+      font: inherit;
+      outline: none;
+      cursor: pointer;
+    }
+    .sb-pos {
+      font-size: 11.5px;
+      color: var(--sb-dim);
+      font-variant-numeric: tabular-nums;
+      padding: 0 4px;
+      white-space: nowrap;
+    }
+    .icon-btn {
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--sb-dim);
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      flex: 0 0 auto;
+      transition: all 130ms ease;
+    }
+    .icon-btn:hover { background: var(--sb-hover); color: var(--sb-text); }
+    .icon-btn.is-active { background: var(--sb-accent-soft); color: var(--sb-accent); }
+
+    .sb-progress {
+      position: absolute;
+      left: 0; right: 0; bottom: -1px;
+      height: 2px;
+      background: transparent;
+    }
+    .sb-progress-fill {
+      height: 100%;
+      background: var(--sb-accent);
+      opacity: 0.8;
+      transition: width 180ms ease;
+    }
+
+    /* 侧栏内设置浮层（点击右上角齿轮展开，收放自如） */
+    .sb-popover {
+      position: absolute;
+      top: 52px;
+      right: 12px;
+      left: 12px;
+      z-index: 20;
+      background: var(--sb-surface);
+      border: 1px solid var(--sb-border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.24);
+      display: none;
+      flex-direction: column;
+      gap: 10px;
+      font-size: 12.5px;
+    }
+    .sb-popover.is-open { display: flex; }
+    .pop-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .pop-row span { color: var(--sb-dim); }
+
+    /* 字幕流 */
+    .sb-list {
+      flex: 1 1 auto;
+      overflow-y: auto;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      scrollbar-width: thin;
+      scrollbar-color: var(--sb-border) transparent;
+    }
+    .cue-row {
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      border-left: 2.5px solid transparent;
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease;
+    }
+    .cue-row:hover { background: var(--sb-hover); }
+
+    /* 未播字幕：安静退后 */
+    .cue-row.upcoming .cue-en { color: var(--sb-upcoming); }
+    .cue-row.upcoming .cue-zh { color: var(--sb-upcoming); opacity: 0.85; }
+
+    /* 已过去字幕：明显提亮 + 浅淡克制蓝左线 */
+    .cue-row.past {
+      background: var(--sb-past-bg);
+      border-left-color: rgba(96, 165, 250, 0.45);
+    }
+    .cue-row.past .cue-time { color: var(--sb-accent); opacity: 0.85; }
+    .cue-row.past .cue-en { color: var(--sb-passed); }
+    .cue-row.past .cue-zh { color: var(--sb-dim); }
+
+    /* 当前句：克制蓝色高对比聚焦 */
+    .cue-row.current {
+      background: var(--sb-current-bg);
+      border-color: var(--sb-current-border);
+      border-left: 3px solid var(--sb-accent);
+    }
+    .cue-row.current .cue-time { color: var(--sb-accent); font-weight: 600; }
+    .cue-row.current .cue-en { color: var(--sb-text); font-weight: 600; }
+    .cue-row.current .cue-zh { color: var(--sb-passed); }
+
+    .cue-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 3px;
+    }
+    .cue-time {
+      font-size: 11px;
+      color: var(--sb-dim);
+      font-variant-numeric: tabular-nums;
+    }
+    .cue-acts {
+      display: flex;
+      gap: 3px;
+      opacity: 0;
+      transition: opacity 120ms ease;
+    }
+    .cue-row:hover .cue-acts,
+    .cue-row.current .cue-acts { opacity: 1; }
+    .cue-act {
+      appearance: none;
+      border: 1px solid var(--sb-border);
+      background: var(--sb-bg);
+      color: var(--sb-dim);
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+    }
+    .cue-act:hover { color: var(--sb-accent); border-color: var(--sb-accent); }
+    .cue-act.is-active { background: var(--sb-accent); border-color: var(--sb-accent); color: #fff; }
+
+    .cue-en { font-size: var(--sb-size); line-height: 1.5; word-break: break-word; }
+    .cue-zh { margin-top: 2px; font-size: calc(var(--sb-size) - 1.5px); line-height: 1.45; }
+
+    /* 侧栏内词级高亮 */
+    .sidebar .w.upcoming { color: var(--sb-upcoming); }
+    .sidebar .w.past { color: var(--sb-word-past); }
+    .sidebar .w.active {
+      color: var(--sb-word-active-text);
+      background: var(--sb-word-active-bg);
+    }
+
+    /* 底部极简控制坞 */
+    .sb-dock {
+      flex: 0 0 auto;
+      padding: 8px 12px;
+      background: var(--sb-surface);
+      border-top: 1px solid var(--sb-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .dock-g { display: flex; align-items: center; gap: 3px; }
+    .dock-btn {
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--sb-dim);
+      height: 30px;
+      min-width: 30px;
+      padding: 0 7px;
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .dock-btn:hover { background: var(--sb-hover); color: var(--sb-text); }
+    .dock-btn.is-active { background: var(--sb-accent-soft); color: var(--sb-accent); font-weight: 600; }
+    .dock-play {
+      background: var(--sb-accent);
+      color: #fff;
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+    }
+    .dock-play:hover { background: var(--sb-accent); color: #fff; opacity: 0.92; }
+
+    .note-box {
+      background: var(--page-card);
+      border: 1px solid var(--page-border);
+      border-radius: 12px;
+      padding: 14px 18px;
+      font-size: 13px;
+      color: var(--page-dim);
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 12px 20px;
+    }
+    .note-box strong { color: var(--page-text); display: block; margin-bottom: 3px; }
+
+    @media (max-width: 1000px) {
+      .yt-stage { grid-template-columns: 1fr; }
+      .sidebar { height: 460px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">SJ</div>
+      <div>
+        <div class="brand-title">方案 A · 素雅自适应黑白版</div>
+        <div class="brand-sub" id="osThemeHint">默认跟随浏览器浅色/深色（也可在设置手动切换），仅用克制蓝点缀焦点</div>
+      </div>
+    </div>
+
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+      <div class="seg" id="themeModeGroup" title="主题模式">
+        <button class="seg-btn is-active" data-tm="auto">跟随浏览器</button>
+        <button class="seg-btn" data-tm="light">浅色</button>
+        <button class="seg-btn" data-tm="dark">深色</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="controls-bar">
+      <div class="ctrl-item">
+        <strong>字幕背景：</strong>
+        <div class="seg" id="bgModeGroup">
+          <button class="seg-btn is-active" data-bg="transparent">纯透明描边</button>
+          <button class="seg-btn" data-bg="frosted">轻磨砂</button>
+          <button class="seg-btn" data-bg="soft-pill">柔暗微底</button>
+          <button class="seg-btn" data-bg="gradient">渐隐底带</button>
+        </div>
+      </div>
+
+      <div class="ctrl-item">
+        <span>浓度</span>
+        <input class="ctrl-range" id="ovOpacity" type="range" min="0" max="80" value="28" />
+        <span class="ctrl-val" id="ovOpacityVal">28%</span>
+      </div>
+
+      <div class="ctrl-item">
+        <strong>词高亮风格：</strong>
+        <div class="seg" id="hlGroup">
+          <button class="seg-btn is-active" data-hl="soft-tint">柔蓝底块</button>
+          <button class="seg-btn" data-hl="underline">蓝线底标</button>
+        </div>
+      </div>
+
+      <div class="ctrl-item">
+        <span>视频字号</span>
+        <input class="ctrl-range" id="ovSize" type="range" min="16" max="34" value="22" />
+        <span class="ctrl-val" id="ovSizeVal">22px</span>
+      </div>
+
+      <div class="ctrl-item">
+        <span>侧栏字号</span>
+        <input class="ctrl-range" id="sbSize" type="range" min="13" max="22" value="15" />
+        <span class="ctrl-val" id="sbSizeVal">15px</span>
+      </div>
+
+      <label class="ctrl-item" style="cursor:pointer;color:var(--page-text);">
+        <input type="checkbox" id="blurTrans" style="accent-color:var(--accent);" />
+        <span>悬停显译文</span>
+      </label>
+    </section>
+
+    <section class="yt-shell">
+      <div class="yt-nav">
+        <div class="yt-brand">
+          <span class="yt-red">▶</span>
+          <span>YouTube 模拟页面</span>
+        </div>
+        <div class="yt-search-mock">搜索…</div>
+        <div style="font-size:12px;color:var(--page-dim);">点击右侧齿轮可预览内嵌样式设置面板</div>
+      </div>
+
+      <div class="yt-stage">
+        <div class="player-col">
+          <div class="player">
+            <div class="mock-scene">
+              <div class="mock-slide">模拟画面（观察字幕透明遮挡度）</div>
+              <div class="mock-person"></div>
+            </div>
+
+            <div class="player-mini">
+              <button class="mini-btn is-active" id="miniOv" title="字幕层"></button>
+              <button class="mini-btn is-active" id="miniTr" title="译文"></button>
+              <button class="mini-btn" id="miniLoop" title="循环"></button>
+              <button class="mini-btn" id="miniPlay" title="播放/暂停"></button>
+            </div>
+
+            <div class="sj-overlay" id="overlayEl" data-bg="transparent" data-hl="soft-tint">
+              <div class="ov-en" id="ovEn"></div>
+              <div class="ov-zh" id="ovZh"></div>
+            </div>
+
+            <div class="yt-scrub"><div></div></div>
+            <div class="yt-bar">
+              <span id="timeLabel">▶ 3:29 / 34:27</span>
+              <span>HD · CC · ⚙ · ⛶</span>
+            </div>
+          </div>
+
+          <div class="video-info">
+            <h2>China pulled off something huge</h2>
+            <p>试着在上方把主题切换为「跟随浏览器 / 浅色 / 深色」，看整体如何自然融进页面本身。</p>
+          </div>
+        </div>
+
+        <aside class="sidebar" id="sidebar" data-theme="light">
+          <header class="sb-head">
+            <div class="sb-track">
+              <select aria-label="字幕轨">
+                <option>English (自动词级同步)</option>
+                <option>English (CC)</option>
+                <option>导入本地字幕…</option>
+              </select>
+            </div>
+            <span class="sb-pos" id="sbPos">4 / 7</span>
+            <button class="icon-btn" id="btnSearch" title="搜索字幕"></button>
+            <button class="icon-btn" id="btnGear" title="外观与设置"></button>
+            <button class="icon-btn" id="btnHide" title="收起侧栏"></button>
+            <div class="sb-progress"><div class="sb-progress-fill" id="sbProg" style="width:57%;"></div></div>
+          </header>
+
+          <!-- 侧栏内便携样式设置弹出层 -->
+          <div class="sb-popover" id="sbPopover">
+            <div class="pop-row">
+              <span>主题外观</span>
+              <div class="seg" id="popThemeGroup">
+                <button class="seg-btn is-active" data-tm="auto">跟随</button>
+                <button class="seg-btn" data-tm="light">浅色</button>
+                <button class="seg-btn" data-tm="dark">深色</button>
+              </div>
+            </div>
+            <div class="pop-row">
+              <span>侧栏字号</span>
+              <span id="popSbSizeVal" style="color:var(--sb-accent);font-weight:600;">15px</span>
+            </div>
+            <div class="pop-row">
+              <span>字幕背景</span>
+              <span id="popBgVal" style="color:var(--sb-text);">纯透明描边</span>
+            </div>
+            <div style="font-size:11.5px;color:var(--sb-dim);">
+              在实际扩展中，该面板与设置页联动，改完立即同步保存。
+            </div>
+          </div>
+
+          <div class="sb-list" id="cueList"></div>
+
+          <footer class="sb-dock">
+            <div class="dock-g">
+              <button class="dock-btn" id="btnPrev" title="上一句 (A)"></button>
+              <button class="dock-btn dock-play" id="btnPlay" title="播放 / 暂停"></button>
+              <button class="dock-btn" id="btnReplay" title="重播本句 (S)"></button>
+              <button class="dock-btn" id="btnNext" title="下一句 (D)"></button>
+            </div>
+            <div class="dock-g">
+              <button class="dock-btn is-active" id="btnAutoPause" title="句末自动暂停 (Q)">停</button>
+              <button class="dock-btn" id="btnLoop" title="单句循环 (R)"></button>
+              <button class="dock-btn" id="btnRate" title="倍速">1.0x</button>
+              <button class="dock-btn" id="btnFav" title="收藏本句"></button>
+            </div>
+          </footer>
+        </aside>
+      </div>
+    </section>
+
+    <section class="note-box">
+      <div>
+        <strong>1. 更聪明的「自适应黑白」思路</strong>
+        实际做到扩展里时，<code>auto</code> 模式会同时检测页面宿主主题（如 YouTube 的 <code>&lt;html dark&gt;</code>、B 站暗色状态）和浏览器 <code>prefers-color-scheme</code>；页面是白的就是干净白，页面是黑的就是柔和深炭灰，用户也能随时手动锁定浅色或深色。
+      </div>
+      <div>
+        <strong>2. 克制不刺眼的色彩层次</strong>
+        去掉高饱和霓虹蓝底色，整栏回归黑白灰阅读质感：未播句柔和退后、已过去句明显提亮、当前句用低饱和蓝左线与微底色聚焦；词级高亮支持「柔蓝底块」与「细蓝下划线」两种极简样式。
+      </div>
+      <div>
+        <strong>3. 零遮挡视频字幕 + 侧栏自由字号</strong>
+        默认「纯透明 + 广播级描边」，不阻挡视频画面；侧栏字号与字幕背景透明度均可在齿轮弹层与设置页自由调整。
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const ICONS = {
+      search: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>',
+      sliders: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/></svg>',
+      close: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>',
+      prev: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" x2="5" y1="19" y2="5"/></svg>',
+      next: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/></svg>',
+      play: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></svg>',
+      pause: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>',
+      replay: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>',
+      repeat: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>',
+      bookmark: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>',
+      captions: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="14" x="3" y="5" rx="2" ry="2"/><path d="M7 15h4M15 15h2M7 11h2M13 11h4"/></svg>',
+      languages: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg>',
+    };
+
+    const CUES = [
+      { time: '3:23', words: ["They", "are", "Jensen's", "chips,"], zh: '它们是黄仁勋的芯片，' },
+      { time: '3:25', words: ["which", "is", "why", "it", "would", "eventually", "become"], zh: '这也是为什么它最终会变成' },
+      { time: '3:26', words: ["a", "world-shaking", "geopolitical", "crisis"], zh: '一场震撼世界的地缘政治危机' },
+      { time: '3:29', words: ["when", "he", "started", "hooking", "up", "with", "this", "lady,", "Alice", "Huang."], zh: '当他开始和这位名叫 Alice Huang 的女士交往时。' },
+      { time: '3:35', words: ["Who", "is", "Alice", "Huang?"], zh: '谁是 Alice Huang？' },
+      { time: '3:36', words: ["Well,", "she's", "two", "things,"], zh: '好吧，她有两重身份，' },
+      { time: '3:37', words: ["and", "both", "of", "them", "matter", "to", "what", "happened", "next."], zh: '而这两重身份都直接决定了接下来发生的事。' }
+    ];
+
+    const BG_LABELS = {
+      transparent: '纯透明描边',
+      frosted: '轻磨砂',
+      'soft-pill': '柔暗微底',
+      gradient: '渐隐底带'
+    };
+
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const state = {
+      themeMode: 'auto', // 'auto' | 'light' | 'dark'
+      bgMode: 'transparent',
+      hlMode: 'soft-tint',
+      ovOpacity: 28,
+      ovSize: 22,
+      sbSize: 15,
+      blurTrans: false,
+      showOverlay: true,
+      showTrans: true,
+      playing: true,
+      loop: false,
+      autoPause: true,
+      rate: 1.0,
+      cueIndex: 3,
+      wordIndex: 4,
+      popoverOpen: false,
+    };
+
+    document.getElementById('btnSearch').innerHTML = ICONS.search;
+    document.getElementById('btnGear').innerHTML = ICONS.sliders;
+    document.getElementById('btnHide').innerHTML = ICONS.close;
+    document.getElementById('btnPrev').innerHTML = ICONS.prev;
+    document.getElementById('btnReplay').innerHTML = ICONS.replay;
+    document.getElementById('btnNext').innerHTML = ICONS.next;
+    document.getElementById('btnLoop').innerHTML = ICONS.repeat;
+    document.getElementById('btnFav').innerHTML = ICONS.bookmark;
+    document.getElementById('miniOv').innerHTML = ICONS.captions;
+    document.getElementById('miniTr').innerHTML = ICONS.languages;
+    document.getElementById('miniLoop').innerHTML = ICONS.repeat;
+
+    function resolvedTheme() {
+      if (state.themeMode === 'auto') return mq.matches ? 'dark' : 'light';
+      return state.themeMode;
+    }
+
+    function renderWords(words, isCurrent, activeIdx) {
+      return words.map((word, idx) => {
+        if (!isCurrent) return word;
+        const cls = idx === activeIdx ? 'active' : idx < activeIdx ? 'past' : 'upcoming';
+        return `<span class="w ${cls}">${word}</span>`;
+      }).join(' ');
+    }
+
+    function render() {
+      const theme = resolvedTheme();
+      document.documentElement.dataset.resolvedTheme = theme;
+      document.getElementById('osThemeHint').textContent =
+        `当前跟随浏览器系统：${mq.matches ? '深色' : '浅色'}（已应用：${theme === 'dark' ? '深色' : '浅色'}）· 可在顶部或设置切回手动`;
+
+      const sidebar = document.getElementById('sidebar');
+      sidebar.dataset.theme = theme;
+      sidebar.style.setProperty('--sb-size', `${state.sbSize}px`);
+
+      const ov = document.getElementById('overlayEl');
+      const cur = CUES[state.cueIndex];
+      ov.style.display = state.showOverlay ? 'flex' : 'none';
+      ov.dataset.bg = state.bgMode;
+      ov.dataset.hl = state.hlMode;
+      ov.style.setProperty('--ov-opacity', (state.ovOpacity / 100).toFixed(2));
+      ov.style.setProperty('--ov-size', `${state.ovSize}px`);
+
+      document.getElementById('ovEn').innerHTML = renderWords(cur.words, true, state.wordIndex);
+      const ovZh = document.getElementById('ovZh');
+      ovZh.style.display = state.showTrans ? 'block' : 'none';
+      ovZh.textContent = cur.zh;
+      ovZh.classList.toggle('is-blurred', state.blurTrans);
+
+      document.getElementById('sbPos').textContent = `${state.cueIndex + 1} / ${CUES.length}`;
+      document.getElementById('sbProg').style.width = `${Math.round(((state.cueIndex + 1) / CUES.length) * 100)}%`;
+      document.getElementById('timeLabel').textContent = `${state.playing ? '▶' : '❚❚'} ${cur.time} / 34:27`;
+      document.getElementById('btnPlay').innerHTML = state.playing ? ICONS.pause : ICONS.play;
+      document.getElementById('miniPlay').innerHTML = state.playing ? ICONS.pause : ICONS.play;
+      document.getElementById('btnLoop').classList.toggle('is-active', state.loop);
+      document.getElementById('miniLoop').classList.toggle('is-active', state.loop);
+      document.getElementById('btnAutoPause').classList.toggle('is-active', state.autoPause);
+      document.getElementById('miniOv').classList.toggle('is-active', state.showOverlay);
+      document.getElementById('miniTr').classList.toggle('is-active', state.showTrans);
+      document.getElementById('btnRate').textContent = `${state.rate.toFixed(1)}x`;
+      document.getElementById('btnGear').classList.toggle('is-active', state.popoverOpen);
+      document.getElementById('sbPopover').classList.toggle('is-open', state.popoverOpen);
+      document.getElementById('popSbSizeVal').textContent = `${state.sbSize}px`;
+      document.getElementById('popBgVal').textContent = BG_LABELS[state.bgMode];
+
+      document.querySelectorAll('[data-tm]').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.tm === state.themeMode);
+      });
+
+      const list = document.getElementById('cueList');
+      list.innerHTML = CUES.map((cue, idx) => {
+        const cls = idx === state.cueIndex ? 'current' : idx < state.cueIndex ? 'past' : 'upcoming';
+        const en = renderWords(cue.words, idx === state.cueIndex, state.wordIndex);
+        return `
+          <div class="cue-row ${cls}" data-idx="${idx}">
+            <div class="cue-meta">
+              <span class="cue-time">${cue.time}</span>
+              <div class="cue-acts">
+                <button class="cue-act ${state.loop && idx === state.cueIndex ? 'is-active' : ''}" data-loop="${idx}" title="循环">${ICONS.repeat}</button>
+                <button class="cue-act" data-fav="${idx}" title="收藏">${ICONS.bookmark}</button>
+              </div>
+            </div>
+            <div class="cue-en">${en}</div>
+            ${state.showTrans ? `<div class="cue-zh">${cue.zh}</div>` : ''}
+          </div>
+        `;
+      }).join('');
+
+      list.querySelectorAll('.cue-row').forEach((row) => {
+        row.addEventListener('click', (e) => {
+          if (e.target.closest('.cue-act')) return;
+          state.cueIndex = Number(row.dataset.idx);
+          state.wordIndex = 0;
+          render();
+        });
+      });
+      list.querySelectorAll('[data-loop]').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          state.cueIndex = Number(btn.dataset.loop);
+          state.loop = !state.loop;
+          render();
+        });
+      });
+    }
+
+    mq.addEventListener('change', render);
+
+    document.querySelectorAll('[data-tm]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.themeMode = btn.dataset.tm;
+        render();
+      });
+    });
+
+    document.querySelectorAll('#bgModeGroup .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.bgMode = btn.dataset.bg;
+        document.querySelectorAll('#bgModeGroup .seg-btn').forEach((b) => b.classList.remove('is-active'));
+        btn.classList.add('is-active');
+        render();
+      });
+    });
+
+    document.querySelectorAll('#hlGroup .seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.hlMode = btn.dataset.hl;
+        document.querySelectorAll('#hlGroup .seg-btn').forEach((b) => b.classList.remove('is-active'));
+        btn.classList.add('is-active');
+        render();
+      });
+    });
+
+    document.getElementById('ovOpacity').addEventListener('input', (e) => {
+      state.ovOpacity = Number(e.target.value);
+      document.getElementById('ovOpacityVal').textContent = `${state.ovOpacity}%`;
+      if (state.bgMode === 'transparent' && state.ovOpacity > 0) {
+        state.bgMode = 'frosted';
+        document.querySelectorAll('#bgModeGroup .seg-btn').forEach((b) => {
+          b.classList.toggle('is-active', b.dataset.bg === 'frosted');
+        });
+      }
+      render();
+    });
+
+    document.getElementById('ovSize').addEventListener('input', (e) => {
+      state.ovSize = Number(e.target.value);
+      document.getElementById('ovSizeVal').textContent = `${state.ovSize}px`;
+      render();
+    });
+
+    document.getElementById('sbSize').addEventListener('input', (e) => {
+      state.sbSize = Number(e.target.value);
+      document.getElementById('sbSizeVal').textContent = `${state.sbSize}px`;
+      render();
+    });
+
+    document.getElementById('blurTrans').addEventListener('change', (e) => {
+      state.blurTrans = e.target.checked;
+      render();
+    });
+
+    document.getElementById('btnGear').addEventListener('click', () => {
+      state.popoverOpen = !state.popoverOpen;
+      render();
+    });
+
+    const togglePlay = () => { state.playing = !state.playing; render(); };
+    document.getElementById('btnPlay').addEventListener('click', togglePlay);
+    document.getElementById('miniPlay').addEventListener('click', togglePlay);
+    document.getElementById('btnPrev').addEventListener('click', () => {
+      state.cueIndex = Math.max(0, state.cueIndex - 1);
+      state.wordIndex = 0;
+      render();
+    });
+    document.getElementById('btnNext').addEventListener('click', () => {
+      state.cueIndex = Math.min(CUES.length - 1, state.cueIndex + 1);
+      state.wordIndex = 0;
+      render();
+    });
+    document.getElementById('btnReplay').addEventListener('click', () => {
+      state.wordIndex = 0;
+      state.playing = true;
+      render();
+    });
+    document.getElementById('btnAutoPause').addEventListener('click', () => {
+      state.autoPause = !state.autoPause;
+      render();
+    });
+    const toggleLoop = () => { state.loop = !state.loop; render(); };
+    document.getElementById('btnLoop').addEventListener('click', toggleLoop);
+    document.getElementById('miniLoop').addEventListener('click', toggleLoop);
+    document.getElementById('miniOv').addEventListener('click', () => {
+      state.showOverlay = !state.showOverlay;
+      render();
+    });
+    document.getElementById('miniTr').addEventListener('click', () => {
+      state.showTrans = !state.showTrans;
+      render();
+    });
+    document.getElementById('btnRate').addEventListener('click', () => {
+      const rates = [0.5, 1.0, 1.5];
+      state.rate = rates[(rates.indexOf(state.rate) + 1) % rates.length];
+      render();
+    });
+
+    setInterval(() => {
+      if (!state.playing) return;
+      const cur = CUES[state.cueIndex];
+      if (state.wordIndex < cur.words.length - 1) {
+        state.wordIndex += 1;
+      } else if (state.loop) {
+        state.wordIndex = 0;
+      } else {
+        state.cueIndex = (state.cueIndex + 1) % CUES.length;
+        state.wordIndex = 0;
+      }
+      render();
+    }, 520);
+
+    render();
+  </script>
+</body>
+</html>

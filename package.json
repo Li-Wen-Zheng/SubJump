@@ -1,0 +1,42 @@
+{
+  "name": "subjump",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "SubJump — YouTube / B 站逐句跳转、双语字幕与整句原声学习包",
+  "workspaces": [
+    "packages/*",
+    "extension"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "predev": "npm run dict:sync",
+    "dev": "npm run dev -w @subjump/extension",
+    "prebuild": "npm run dict:sync",
+    "build": "npm run build -w @subjump/extension",
+    "typecheck": "tsc -p packages/core/tsconfig.json --noEmit && tsc -p packages/contract/tsconfig.json --noEmit && npm run typecheck -w @subjump/extension",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "eslint .",
+    "dict:sync": "node scripts/sync-subdict.mjs",
+    "icons": "node scripts/generate-icons.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "bump": "node scripts/bump.mjs",
+    "prezip": "npm run dict:sync",
+    "zip": "npm run zip -w @subjump/extension && node scripts/zip.mjs",
+    "compile": "npm run typecheck && npm run test && npm run build"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "@types/node": "^26.6.11",
+    "eslint": "^9.39.5",
+    "globals": "^17.15.0",
+    "playwright-core": "^1.65.2",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^3.2.7"
+  }
+}

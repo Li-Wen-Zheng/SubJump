@@ -1,0 +1,32 @@
+# dependencies
+node_modules/
+.pnpm-store/
+
+# build output
+.wxt/
+.output/
+out/
+out_*/
+dist/
+dist-web/
+release/
+*.zip
+*.crx
+*.xpi
+
+# generated dictionary asset (synced from ../SubDict)
+extension/public/dict/*.json.gz
+
+# temp / local
+.tmp/
+*.log
+npm-debug.log*
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+
+# editor
+.vscode/
+.idea/
