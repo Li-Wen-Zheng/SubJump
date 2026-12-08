@@ -1,0 +1,969 @@
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import { AutoPause, CueIndex, wordProgressAt, type Cue } from '@subjump/core';
+import { bindShortcuts } from '@/content/shortcuts';
+import { formatTime, nextPlaybackRate, siteLabel } from '@/shared/format';
+import {
+  clearPlaybackProgress,
+  formatBytes,
+  savePlaybackProgress,
+  type OfflineVideoRecord,
+} from '@/storage/offline-videos';
+import {
+  patchSettings,
+  resolveShortcuts,
+  shortcutToLabel,
+  type Settings,
+} from '@/storage/settings';
+import { CueText, GlassSwitch, renderSearchHighlighted } from '@/ui/controls';
+import { rangePctStyle } from '@/ui/glass';
+import {
+  CaptionsIcon,
+  CheckIcon,
+  CopyIcon,
+  LanguagesIcon,
+  NextIcon,
+  PauseIcon,
+  PlayIcon,
+  PrevIcon,
+  RepeatIcon,
+  ReplayIcon,
+  SlidersIcon,
+} from '@/ui/icons';
+
+export interface ActiveOfflineMedia {
+  record: OfflineVideoRecord;
+  videoUrl: string;
+  audioUrl?: string;
+}
+
+interface LibCueRowProps {
+  cue: Cue;
+  virtualIndex: number;
+  originalIndex: number;
+  isCurrent: boolean;
+  isPast: boolean;
+  isLoop: boolean;
+  activeWordIndex: number;
+  passedWordCount: number;
+  showTranslation: boolean;
+  hoverDictEnabled: boolean;
+  searchQuery: string;
+  measureElement: (node: HTMLElement | null) => void;
+  onSeek: (index: number) => void;
+  onToggleLoop: (index: number, cueId: string) => void;
+  onWordEnter: (word: string, rect: DOMRect) => void;
+  onWordLeave: () => void;
+}
+
+const LibCueRow = memo(function LibCueRow({
+  cue,
+  virtualIndex,
+  originalIndex,
+  isCurrent,
+  isPast,
+  isLoop,
+  activeWordIndex,
+  passedWordCount,
+  showTranslation,
+  hoverDictEnabled,
+  searchQuery,
+  measureElement,
+  onSeek,
+  onToggleLoop,
+  onWordEnter,
+  onWordLeave,
+}: LibCueRowProps) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const handleCopy = (event: React.MouseEvent<HTMLButtonElement>): void => {
+    event.stopPropagation();
+    const text = showTranslation && cue.translation ? `${cue.text}\n${cue.translation}` : cue.text;
+    void navigator.clipboard?.writeText(text).catch(() => {});
+    setCopied(true);
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => setCopied(false), 1200);
+  };
+
+  return (
+    <div
+      ref={measureElement}
+      data-index={virtualIndex}
+      className={`lib-cue-row${isCurrent ? ' is-current' : isPast ? ' is-past' : ''}${isLoop ? ' is-loop' : ''}`}
+      onClick={() => onSeek(originalIndex)}
+      onDoubleClick={() => onToggleLoop(originalIndex, cue.id)}
+    >
+      <div className="lib-cue-meta">
+        <span>{formatTime(cue.start)}</span>
+        <span className="lib-cue-actions">
+          <button
+            type="button"
+            className={`lib-cue-act${copied ? ' is-copied' : ''}`}
+            onClick={handleCopy}
+            title={copied ? '已复制' : '复制本句'}
+          >
+            {copied ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
+          </button>
+          <button
+            type="button"
+            className={`lib-cue-act${isLoop ? ' is-active' : ''}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggleLoop(originalIndex, cue.id);
+            }}
+            title="单句循环"
+          >
+            <RepeatIcon size={11} />
+          </button>
+        </span>
+      </div>
+      <div className="lib-cue-text">
+        <CueText
+          cue={cue}
+          isCurrent={isCurrent}
+          activeWordIndex={activeWordIndex}
+          passedWordCount={passedWordCount}
+          searchQuery={searchQuery}
+          hoverEnabled={hoverDictEnabled}
+          onWordEnter={onWordEnter}
+          onWordLeave={onWordLeave}
+        />
+      </div>
+      {showTranslation && cue.translation ? (
+        <div className="lib-cue-trans">
+          {searchQuery.trim()
+            ? renderSearchHighlighted(cue.translation, searchQuery)
+            : cue.translation}
+        </div>
+      ) : null}
+    </div>
+  );
+});
+
+export function LibraryPlayer({
+  activeMedia,
+  resumeProgress,
+  settings,
+  onPatchSettings,
+  exportFolderName,
+  exportBusy,
+  onDownloadSubtitles,
+  onExportVideo,
+  onReplaceSubtitles,
+  onDelete,
+  onStatusMessage,
+  onRegisterHoverControls,
+  onWordEnter,
+  onWordLeave,
+}: {
+  activeMedia: ActiveOfflineMedia;
+  resumeProgress: { position: number; duration: number } | null;
+  settings: Settings;
+  onPatchSettings: (patch: Partial<Settings>) => void;
+  exportFolderName: string | null;
+  exportBusy: boolean;
+  onDownloadSubtitles: (record: OfflineVideoRecord, format: 'srt' | 'vtt') => void;
+  onExportVideo: (id: string) => void;
+  onReplaceSubtitles: (file: File) => void;
+  onDelete: (record: OfflineVideoRecord) => void;
+  onStatusMessage: (text: string) => void;
+  onRegisterHoverControls: (controls: { pause: () => boolean; resume: () => void }) => void;
+  onWordEnter: (word: string, rect: DOMRect) => void;
+  onWordLeave: () => void;
+}) {
+  const [cueSearch, setCueSearch] = useState('');
+  const [currentIndex, setCurrentIndex] = useState(-1);
+  const [activeWordIndex, setActiveWordIndex] = useState(-1);
+  const [passedWordCount, setPassedWordCount] = useState(0);
+  const [paused, setPaused] = useState(true);
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const [autoPauseEnabled, setAutoPauseEnabled] = useState(settings.autoPauseEnabled);
+  const [showOverlay, setShowOverlay] = useState(settings.overlayEnabled);
+  const [showTranslation, setShowTranslation] = useState(settings.translationEnabled);
+  const [loopCueId, setLoopCueId] = useState<string | null>(null);
+  const [displayMenuOpen, setDisplayMenuOpen] = useState(false);
+  const [follow, setFollow] = useState(true);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const subUploadRef = useRef<HTMLInputElement | null>(null);
+  const displayMenuRef = useRef<HTMLDivElement | null>(null);
+  const autoPauseRef = useRef(new AutoPause());
+  const autoPausedRef = useRef(false);
+  const hoverPausedRef = useRef(false);
+  const resumeAppliedRef = useRef<string | null>(null);
+  const lastProgressSaveRef = useRef(0);
+
+  const cueIndex = useMemo(() => new CueIndex(activeMedia.record.cues), [activeMedia]);
+
+  const visibleCues = useMemo(() => {
+    const q = cueSearch.trim().toLowerCase();
+    const list = cueIndex.cues.map((cue, index) => ({ cue, index }));
+    if (!q) return list;
+    return list.filter(
+      ({ cue }) =>
+        cue.text.toLowerCase().includes(q) ||
+        Boolean(cue.translation && cue.translation.toLowerCase().includes(q)),
+    );
+  }, [cueIndex, cueSearch]);
+
+  const virtualizer = useVirtualizer({
+    count: visibleCues.length,
+    getScrollElement: () => listRef.current,
+    getItemKey: (index) => `${activeMedia.record.id}:${visibleCues[index]?.cue.id ?? index}`,
+    estimateSize: () => Math.max(62, settings.sidebarFontSize * 4.3),
+    overscan: 10,
+    useFlushSync: false,
+  });
+
+  const virtualItems = virtualizer.getVirtualItems();
+  const paddingTop = virtualItems[0]?.start ?? 0;
+  const paddingBottom =
+    virtualItems.length > 0
+      ? Math.max(0, virtualizer.getTotalSize() - virtualItems[virtualItems.length - 1]!.end)
+      : 0;
+
+  const saveProgress = useCallback((): void => {
+    const video = videoRef.current;
+    if (!video || video.readyState < 1) return;
+    const time = video.currentTime;
+    const duration = video.duration;
+    if (!Number.isFinite(time) || time < 1 || !Number.isFinite(duration) || duration <= 0) {
+      return;
+    }
+    void savePlaybackProgress(activeMedia.record.id, time, duration).catch(() => {});
+  }, [activeMedia.record.id]);
+
+  // 暴露给外层词典悬停控制
+  useEffect(() => {
+    onRegisterHoverControls({
+      pause: () => {
+        if (!settings.hoverDictEnabled || !settings.hoverDictAutoPause) return false;
+        const video = videoRef.current;
+        if (!video) return false;
+        if (!video.paused) {
+          hoverPausedRef.current = true;
+          video.pause();
+          audioRef.current?.pause();
+          return true;
+        }
+        return hoverPausedRef.current;
+      },
+      resume: () => {
+        if (!hoverPausedRef.current) return;
+        hoverPausedRef.current = false;
+        const video = videoRef.current;
+        if (!video || !video.paused) return;
+        void video.play().catch(() => {});
+        if (audioRef.current) void audioRef.current.play().catch(() => {});
+      },
+    });
+  }, [onRegisterHoverControls, settings.hoverDictAutoPause, settings.hoverDictEnabled]);
+
+  useEffect(() => {
+    autoPauseRef.current.reset();
+    autoPauseRef.current.setEnabled(autoPauseEnabled);
+    setLoopCueId(null);
+    setCurrentIndex(-1);
+    setFollow(true);
+    resumeAppliedRef.current = null;
+    lastProgressSaveRef.current = 0;
+  }, [activeMedia.record.id]);
+
+  const syncAudioToVideo = useCallback((forceSeek = false) => {
+    const video = videoRef.current;
+    const audio = audioRef.current;
+    if (!video || !audio) return;
+    audio.volume = video.volume;
+    audio.muted = video.muted;
+    audio.playbackRate = video.playbackRate;
+    if (forceSeek || Math.abs(audio.currentTime - video.currentTime) > 0.22) {
+      audio.currentTime = video.currentTime;
+    }
+    if (video.paused && !audio.paused) audio.pause();
+    else if (!video.paused && audio.paused) void audio.play().catch(() => {});
+  }, []);
+
+  const seekToIndex = useCallback(
+    (index: number, forcePlay = false) => {
+      const video = videoRef.current;
+      if (!video) return;
+      const cue = cueIndex.at(index);
+      if (!cue) return;
+      hoverPausedRef.current = false;
+      setLoopCueId(null);
+      setFollow(true);
+      const wasPaused = video.paused;
+      const targetTime = cue.start + Math.min(0.05, Math.max(0, (cue.end - cue.start) * 0.25));
+      video.currentTime = targetTime;
+      if (audioRef.current) audioRef.current.currentTime = targetTime;
+      autoPauseRef.current.onSeek(cueIndex, cue.start);
+      if (forcePlay || !wasPaused) {
+        void video.play().catch(() => {});
+        if (audioRef.current) void audioRef.current.play().catch(() => {});
+      }
+      const wp = wordProgressAt(cue, targetTime);
+      setCurrentIndex(index);
+      setActiveWordIndex(wp.activeIndex);
+      setPassedWordCount(wp.passedCount);
+    },
+    [cueIndex],
+  );
+
+  const handleRowSeek = useCallback(
+    (index: number) => seekToIndex(index),
+    [seekToIndex],
+  );
+
+  const handleRowLoop = useCallback(
+    (index: number, cueId: string) => {
+      setLoopCueId((prev) => {
+        if (prev === cueId) return null;
+        seekToIndex(index, true);
+        return cueId;
+      });
+    },
+    [seekToIndex],
+  );
+
+  const prevCue = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const target = cueIndex.prevIndex(video.currentTime);
+    if (target >= 0) seekToIndex(target);
+  }, [cueIndex, seekToIndex]);
+
+  const nextCue = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const target = cueIndex.nextIndex(video.currentTime);
+    if (target >= 0) seekToIndex(target);
+  }, [cueIndex, seekToIndex]);
+
+  const replayCue = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const idx = cueIndex.indexAt(video.currentTime);
+    if (idx >= 0) seekToIndex(idx, true);
+  }, [cueIndex, seekToIndex]);
+
+  const togglePlay = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    hoverPausedRef.current = false;
+    if (video.paused) void video.play().catch(() => {});
+    else video.pause();
+  }, []);
+
+  const setRate = useCallback((rate: number) => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.playbackRate = rate;
+    if (audioRef.current) audioRef.current.playbackRate = rate;
+    setPlaybackRate(rate);
+  }, []);
+
+  const toggleAutoPause = useCallback(() => {
+    const next = !autoPauseEnabled;
+    setAutoPauseEnabled(next);
+    autoPauseRef.current.setEnabled(next);
+    if (next && videoRef.current) {
+      autoPauseRef.current.arm(cueIndex, videoRef.current.currentTime);
+    }
+  }, [autoPauseEnabled, cueIndex]);
+
+  const toggleLoopCurrent = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const idx = cueIndex.indexAt(video.currentTime);
+    const cue = idx >= 0 ? cueIndex.at(idx) : undefined;
+    if (!cue) return;
+    if (loopCueId === cue.id) {
+      setLoopCueId(null);
+      autoPauseRef.current.arm(cueIndex, video.currentTime);
+    } else {
+      autoPauseRef.current.reset();
+      seekToIndex(idx, true);
+      setLoopCueId(cue.id);
+    }
+  }, [cueIndex, loopCueId, seekToIndex]);
+
+  // 播放进度与词级同步循环（状态防抖，避免多余重渲染）
+  useEffect(() => {
+    let raf = 0;
+    const tick = (): void => {
+      const video = videoRef.current;
+      if (video && video.readyState >= 1) {
+        const time = video.currentTime;
+        const idx = cueIndex.highlightIndexAt(time);
+        const cue = idx >= 0 ? cueIndex.at(idx) : undefined;
+        const wp = wordProgressAt(cue, time);
+
+        setCurrentIndex((prev) => (prev === idx ? prev : idx));
+        setActiveWordIndex((prev) => (prev === wp.activeIndex ? prev : wp.activeIndex));
+        setPassedWordCount((prev) => (prev === wp.passedCount ? prev : wp.passedCount));
+        setPaused((prev) => (prev === video.paused ? prev : video.paused));
+        setPlaybackRate((prev) => (prev === video.playbackRate ? prev : video.playbackRate));
+
+        syncAudioToVideo(false);
+
+        if (!video.paused) {
+          const now = performance.now();
+          if (now - lastProgressSaveRef.current >= 4000) {
+            lastProgressSaveRef.current = now;
+            void savePlaybackProgress(activeMedia.record.id, time, video.duration).catch(() => {});
+          }
+        }
+
+        if (loopCueId) {
+          const looping = cueIndex.cues.find((c) => c.id === loopCueId);
+          if (looping && time >= looping.end - 0.03) {
+            video.currentTime = looping.start + 0.01;
+            if (audioRef.current) audioRef.current.currentTime = looping.start + 0.01;
+          }
+        } else if (autoPauseEnabled && autoPauseRef.current.tick(time)) {
+          autoPausedRef.current = true;
+          video.pause();
+          audioRef.current?.pause();
+        }
+      }
+      raf = window.requestAnimationFrame(tick);
+    };
+    raf = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(raf);
+  }, [activeMedia.record.id, cueIndex, loopCueId, autoPauseEnabled, syncAudioToVideo]);
+
+  // 页面隐藏或卸载时立即保存进度
+  useEffect(() => {
+    const flush = (): void => saveProgress();
+    const onVisibility = (): void => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    window.addEventListener('pagehide', flush);
+    window.addEventListener('popstate', flush);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      window.removeEventListener('popstate', flush);
+      document.removeEventListener('visibilitychange', onVisibility);
+      flush();
+    };
+  }, [saveProgress]);
+
+  // 虚拟列表平滑跟随当前句
+  useEffect(() => {
+    if (!follow || currentIndex < 0 || cueSearch.trim()) return;
+    if (currentIndex >= visibleCues.length) return;
+    virtualizer.scrollToIndex(currentIndex, { align: 'center', behavior: 'smooth' });
+  }, [currentIndex, follow, cueSearch, visibleCues.length, virtualizer]);
+
+  // 快捷显示菜单点击外部/Esc 关闭
+  useEffect(() => {
+    if (!displayMenuOpen) return;
+    const onPointerDown = (event: PointerEvent): void => {
+      if (!displayMenuRef.current?.contains(event.target as Node)) setDisplayMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setDisplayMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [displayMenuOpen]);
+
+  // 离线快捷键
+  useEffect(() => {
+    const site = activeMedia.record.site === 'bilibili' ? 'bilibili' : 'youtube';
+    return bindShortcuts({
+      site,
+      getMap: () => resolveShortcuts(settings, site),
+      handlers: {
+        prev: prevCue,
+        replay: replayCue,
+        next: nextCue,
+        autoPause: toggleAutoPause,
+        loop: toggleLoopCurrent,
+        rate05: () => setRate(0.5),
+        rate1: () => setRate(1),
+        rate15: () => setRate(1.5),
+        toggleOverlay: () => setShowOverlay((v) => !v),
+        toggleSidebar: () => {},
+      },
+    });
+  }, [
+    activeMedia.record.site,
+    settings,
+    prevCue,
+    replayCue,
+    nextCue,
+    toggleAutoPause,
+    toggleLoopCurrent,
+    setRate,
+  ]);
+
+  const updateGlobalSetting = (patch: Partial<Settings>): void => {
+    onPatchSettings(patch);
+    void patchSettings(patch);
+  };
+
+  const currentCue = currentIndex >= 0 ? cueIndex.at(currentIndex) : undefined;
+  const progressPercent =
+    activeMedia.record.cues.length > 0 && currentIndex >= 0
+      ? Math.min(100, Math.round(((currentIndex + 1) / activeMedia.record.cues.length) * 100))
+      : 0;
+
+  const overlayOriginalNode = currentCue ? (
+    <div className="lib-overlay-orig">
+      <CueText
+        cue={currentCue}
+        isCurrent
+        activeWordIndex={activeWordIndex}
+        passedWordCount={passedWordCount}
+        hoverEnabled={settings.hoverDictEnabled}
+        onWordEnter={onWordEnter}
+        onWordLeave={onWordLeave}
+        wordClassNames={{
+          active: 'lib-word-active',
+          past: 'lib-word-past',
+          upcoming: 'lib-word-upcoming',
+        }}
+      />
+    </div>
+  ) : null;
+
+  const overlayTransNode =
+    currentCue && showTranslation && currentCue.translation ? (
+      <div
+        className={`lib-overlay-trans${settings.overlayBlurTranslation ? ' is-blurred' : ''}`}
+        style={{ fontSize: `${Math.round(settings.overlayFontSize * 0.78)}px` }}
+      >
+        {currentCue.translation}
+      </div>
+    ) : null;
+
+  return (
+    <div className="lib-player-layout">
+      <div className="lib-player-main">
+        <div className="lib-stage">
+          <video
+            ref={videoRef}
+            className="lib-video"
+            src={activeMedia.videoUrl}
+            controls
+            playsInline
+            onLoadedMetadata={() => {
+              if (resumeAppliedRef.current === activeMedia.record.id) return;
+              resumeAppliedRef.current = activeMedia.record.id;
+              const video = videoRef.current;
+              if (!resumeProgress || !video || resumeProgress.position <= 3) return;
+              const duration =
+                Number.isFinite(video.duration) && video.duration > 0
+                  ? video.duration
+                  : resumeProgress.duration;
+              if (duration > 0 && resumeProgress.position >= duration - 5) {
+                void clearPlaybackProgress(activeMedia.record.id).catch(() => {});
+                return;
+              }
+              video.currentTime = resumeProgress.position;
+              const audio = audioRef.current;
+              if (audio && audio.readyState >= 1) audio.currentTime = resumeProgress.position;
+              onStatusMessage(`已从上次离开的 ${formatTime(resumeProgress.position)} 继续播放`);
+            }}
+            onPlay={() => {
+              autoPausedRef.current = false;
+              if (videoRef.current) {
+                autoPauseRef.current.onPlay(cueIndex, videoRef.current.currentTime);
+              }
+              syncAudioToVideo(true);
+            }}
+            onPause={() => {
+              const byAuto = autoPausedRef.current;
+              autoPausedRef.current = false;
+              autoPauseRef.current.onPause(byAuto);
+              audioRef.current?.pause();
+              saveProgress();
+            }}
+            onSeeking={() => {
+              if (videoRef.current) {
+                autoPauseRef.current.onSeek(cueIndex, videoRef.current.currentTime);
+              }
+              syncAudioToVideo(true);
+            }}
+            onRateChange={() => {
+              if (videoRef.current) {
+                autoPauseRef.current.onRateChange(cueIndex, videoRef.current.currentTime);
+              }
+              syncAudioToVideo(false);
+            }}
+            onVolumeChange={() => syncAudioToVideo(false)}
+            onEnded={() => {
+              lastProgressSaveRef.current = 0;
+              void clearPlaybackProgress(activeMedia.record.id).catch(() => {});
+            }}
+          />
+          {activeMedia.audioUrl ? (
+            <audio ref={audioRef} src={activeMedia.audioUrl} preload="auto" />
+          ) : null}
+
+          {showOverlay && currentCue ? (
+            <div
+              className="lib-overlay"
+              data-bg={settings.overlayBgMode}
+              data-hl={settings.overlayWordHighlight}
+              style={
+                {
+                  fontSize: `${settings.overlayFontSize}px`,
+                  '--lib-ov-opacity': (settings.overlayBgOpacity / 100).toFixed(2),
+                } as CSSProperties
+              }
+            >
+              {settings.overlayTranslationFirst ? (
+                <>
+                  {overlayTransNode}
+                  {overlayOriginalNode}
+                </>
+              ) : (
+                <>
+                  {overlayOriginalNode}
+                  {overlayTransNode}
+                </>
+              )}
+            </div>
+          ) : null}
+        </div>
+
+        <div className="lib-video-info">
+          <div className="lib-video-head">
+            <h2 className="lib-video-title" title={activeMedia.record.title}>
+              {activeMedia.record.title}
+            </h2>
+            <div className="pg-note" style={{ marginTop: 0 }}>
+              {siteLabel(activeMedia.record.site)}
+              {activeMedia.record.videoHeight ? ` · ${activeMedia.record.videoHeight}p` : ''} ·{' '}
+              {formatBytes(activeMedia.record.totalBytes)} · {activeMedia.record.cues.length} 句字幕
+              {activeMedia.record.url ? (
+                <>
+                  {' · '}
+                  <a
+                    href={activeMedia.record.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ color: 'var(--pg-accent)' }}
+                  >
+                    原视频链接
+                  </a>
+                </>
+              ) : null}
+            </div>
+          </div>
+          <div className="pg-actions">
+            <button
+              type="button"
+              className="pg-btn"
+              onClick={() => onDownloadSubtitles(activeMedia.record, 'srt')}
+              disabled={activeMedia.record.cues.length === 0}
+            >
+              字幕 .srt
+            </button>
+            <button
+              type="button"
+              className="pg-btn"
+              onClick={() => onDownloadSubtitles(activeMedia.record, 'vtt')}
+              disabled={activeMedia.record.cues.length === 0}
+            >
+              字幕 .vtt
+            </button>
+            <button
+              type="button"
+              className="pg-btn"
+              disabled={exportBusy}
+              onClick={() => onExportVideo(activeMedia.record.id)}
+              title={
+                exportFolderName
+                  ? `导出到「${exportFolderName}」`
+                  : '导出视频文件到浏览器默认下载目录'
+              }
+            >
+              {exportBusy ? '导出中…' : '导出视频'}
+            </button>
+            <button
+              type="button"
+              className="pg-btn"
+              onClick={() => subUploadRef.current?.click()}
+            >
+              替换字幕
+            </button>
+            <button
+              type="button"
+              className="pg-btn danger"
+              onClick={() => onDelete(activeMedia.record)}
+            >
+              删除
+            </button>
+          </div>
+          <input
+            ref={subUploadRef}
+            type="file"
+            accept=".srt,.vtt,.txt,.xml"
+            style={{ display: 'none' }}
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) onReplaceSubtitles(file);
+              event.target.value = '';
+            }}
+          />
+        </div>
+      </div>
+
+      <aside
+        className="lib-sidebar"
+        aria-label="离线字幕跳句栏"
+        style={{ '--lib-sb-font-size': `${settings.sidebarFontSize}px` } as CSSProperties}
+      >
+        <div className="lib-sb-head">
+          <div className="lib-sb-head-top">
+            <span className="lib-sb-title">
+              <span>字幕跳句</span>
+              <span className="lib-pos-pill">
+                {currentIndex >= 0
+                  ? `${currentIndex + 1}/${activeMedia.record.cues.length}`
+                  : `${activeMedia.record.cues.length} 句`}
+              </span>
+            </span>
+
+            <div className="lib-sb-tools">
+              <button
+                type="button"
+                className={`lib-dock-btn${showOverlay ? ' is-active' : ''}`}
+                onClick={() => setShowOverlay((v) => !v)}
+                title="视频内字幕开关"
+              >
+                <CaptionsIcon size={13} />
+              </button>
+              <button
+                type="button"
+                className={`lib-dock-btn${showTranslation ? ' is-active' : ''}`}
+                onClick={() => setShowTranslation((v) => !v)}
+                title="双语译文开关"
+              >
+                <LanguagesIcon size={13} />
+              </button>
+              <div className="lib-font-wrap" ref={displayMenuRef}>
+                <button
+                  type="button"
+                  className={`lib-dock-btn${displayMenuOpen ? ' is-active' : ''}`}
+                  onClick={() => setDisplayMenuOpen((open) => !open)}
+                  title="字号与显示设置"
+                  aria-expanded={displayMenuOpen}
+                >
+                  <SlidersIcon size={13} />
+                </button>
+                {displayMenuOpen ? (
+                  <div className="lib-font-pop" role="dialog" aria-label="显示设置">
+                    <div className="lib-font-row">
+                      <span className="lib-font-name">视频字号</span>
+                      <input
+                        className="pg-range"
+                        style={{ flex: 1, margin: 0, ...rangePctStyle(settings.overlayFontSize, 14, 36) }}
+                        type="range"
+                        min={14}
+                        max={36}
+                        step={1}
+                        value={settings.overlayFontSize}
+                        onChange={(event) =>
+                          updateGlobalSetting({ overlayFontSize: Number(event.target.value) })
+                        }
+                      />
+                      <span className="lib-font-value">{settings.overlayFontSize}px</span>
+                    </div>
+                    <div className="lib-font-row">
+                      <span className="lib-font-name">侧栏字号</span>
+                      <input
+                        className="pg-range"
+                        style={{ flex: 1, margin: 0, ...rangePctStyle(settings.sidebarFontSize, 12, 24) }}
+                        type="range"
+                        min={12}
+                        max={24}
+                        step={1}
+                        value={settings.sidebarFontSize}
+                        onChange={(event) =>
+                          updateGlobalSetting({ sidebarFontSize: Number(event.target.value) })
+                        }
+                      />
+                      <span className="lib-font-value">{settings.sidebarFontSize}px</span>
+                    </div>
+                    <div className="pg-toggle-list">
+                      <GlassSwitch
+                        variant="page"
+                        label="译文悬停显示"
+                        checked={settings.overlayBlurTranslation}
+                        onChange={(checked) =>
+                          updateGlobalSetting({ overlayBlurTranslation: checked })
+                        }
+                      />
+                      <GlassSwitch
+                        variant="page"
+                        label="译文在原文上方"
+                        checked={settings.overlayTranslationFirst}
+                        onChange={(checked) =>
+                          updateGlobalSetting({ overlayTranslationFirst: checked })
+                        }
+                      />
+                    </div>
+                    <div className="lib-font-hint">所有显示调整会与在线视频页同步</div>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          </div>
+
+          <input
+            className="lib-search"
+            style={{ flex: 'none', padding: '5px 9px' }}
+            type="text"
+            value={cueSearch}
+            placeholder="搜索离线字幕原文或译文，点击直跳…"
+            onChange={(event) => setCueSearch(event.target.value)}
+          />
+
+          <div className="lib-progress-track" aria-hidden="true">
+            <div className="lib-progress-fill" style={{ width: `${progressPercent}%` }} />
+          </div>
+        </div>
+
+        <div
+          ref={listRef}
+          className="lib-sb-list"
+          onWheel={() => follow && setFollow(false)}
+          onTouchMove={() => follow && setFollow(false)}
+        >
+          {visibleCues.length === 0 ? (
+            <div className="pg-note" style={{ padding: 20, textAlign: 'center' }}>
+              {activeMedia.record.cues.length === 0
+                ? '暂无字幕，可点击下方「替换字幕」加载 .srt / .vtt 文件。'
+                : '未找到匹配的字幕。'}
+            </div>
+          ) : (
+            <div style={{ paddingTop, paddingBottom }}>
+              {virtualItems.map((item) => {
+                const entry = visibleCues[item.index];
+                if (!entry) return null;
+                const { cue, index: originalIndex } = entry;
+                const isCurrent = originalIndex === currentIndex;
+                const isPast = currentIndex >= 0 && originalIndex < currentIndex;
+                return (
+                  <LibCueRow
+                    key={cue.id}
+                    cue={cue}
+                    virtualIndex={item.index}
+                    originalIndex={originalIndex}
+                    isCurrent={isCurrent}
+                    isPast={isPast}
+                    isLoop={loopCueId === cue.id}
+                    activeWordIndex={isCurrent ? activeWordIndex : -1}
+                    passedWordCount={isCurrent ? passedWordCount : 0}
+                    showTranslation={showTranslation}
+                    hoverDictEnabled={settings.hoverDictEnabled}
+                    searchQuery={cueSearch}
+                    measureElement={virtualizer.measureElement}
+                    onSeek={handleRowSeek}
+                    onToggleLoop={handleRowLoop}
+                    onWordEnter={onWordEnter}
+                    onWordLeave={onWordLeave}
+                  />
+                );
+              })}
+            </div>
+          )}
+          {!follow && !cueSearch.trim() ? (
+            <button type="button" className="lib-follow" onClick={() => setFollow(true)}>
+              回到当前句
+            </button>
+          ) : null}
+        </div>
+
+        <div className="lib-sb-dock">
+          <div style={{ display: 'flex', gap: 4 }}>
+            <button
+              type="button"
+              className="lib-dock-btn"
+              onClick={prevCue}
+              title={`上一句 (${shortcutToLabel(settings.shortcuts.prev)})`}
+            >
+              <PrevIcon size={13} />
+            </button>
+            <button
+              type="button"
+              className="lib-dock-btn lib-dock-play"
+              onClick={togglePlay}
+              title="播放 / 暂停"
+            >
+              {paused ? <PlayIcon size={13} /> : <PauseIcon size={13} />}
+            </button>
+            <button
+              type="button"
+              className="lib-dock-btn"
+              onClick={replayCue}
+              title={`重播本句 (${shortcutToLabel(settings.shortcuts.replay)})`}
+            >
+              <ReplayIcon size={13} />
+            </button>
+            <button
+              type="button"
+              className="lib-dock-btn"
+              onClick={nextCue}
+              title={`下一句 (${shortcutToLabel(settings.shortcuts.next)})`}
+            >
+              <NextIcon size={13} />
+            </button>
+          </div>
+          <div style={{ display: 'flex', gap: 4 }}>
+            <button
+              type="button"
+              className={`lib-dock-btn${autoPauseEnabled ? ' is-active' : ''}`}
+              onClick={toggleAutoPause}
+              title="句末自动暂停"
+            >
+              停
+            </button>
+            <button
+              type="button"
+              className={`lib-dock-btn${loopCueId ? ' is-active' : ''}`}
+              onClick={toggleLoopCurrent}
+              title="单句循环"
+            >
+              <RepeatIcon size={13} />
+            </button>
+            <button
+              type="button"
+              className={`lib-dock-btn${Math.abs(playbackRate - 1) > 0.05 ? ' is-active' : ''}`}
+              onClick={() => setRate(nextPlaybackRate(playbackRate))}
+              title="切换倍速 (0.5x / 1x / 1.5x)"
+            >
+              {playbackRate.toFixed(1)}x
+            </button>
+          </div>
+        </div>
+      </aside>
+    </div>
+  );
+}

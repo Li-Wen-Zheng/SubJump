@@ -18,7 +18,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3b82f6.svg" alt="License: MIT" /></a>
-  <a href="../../releases"><img src="https://img.shields.io/badge/release-v0.2.0-3b82f6.svg" alt="Release: v0.2.0" /></a>
+  <a href="../../releases"><img src="https://img.shields.io/badge/release-v0.2.1-3b82f6.svg" alt="Release: v0.2.1" /></a>
   <img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-3b82f6.svg" alt="Platform: Chrome / Edge" />
   <img src="https://img.shields.io/badge/language-TypeScript-3178C6.svg" alt="TypeScript" />
 </p>
@@ -35,7 +35,7 @@ SubJump 是一个 Chrome / Edge 浏览器扩展，用来把 YouTube 和 B 站的
 - **离线视频**：按指定分辨率把当前视频和字幕下载到本地 IndexedDB，断网时仍可逐句播放；可导出到自选文件夹，也支持导入本地视频与字幕
 - **本地优先**：不设账号、不依赖自有服务器；字幕、翻译和离线数据都在用户浏览器里完成
 
-> 当前版本 `0.2.0`，还未提交 Chrome / Edge 商店；可以先按下面的开发者步骤构建并加载未打包扩展。
+> 当前版本 `0.2.1`，还未提交 Chrome / Edge 商店；可以先按下面的开发者步骤构建并加载未打包扩展。
 
 ## 效果展示
 
@@ -64,7 +64,7 @@ SubJump 是一个 Chrome / Edge 浏览器扩展，用来把 YouTube 和 B 站的
 
 ### 普通用户
 
-商店版本还在准备中。可以到 [Releases](../../releases) 下载 `subjump-0.2.0-chrome.zip` / `-edge.zip`，解压后按下面的步骤加载；也可以按「开发者」步骤自行构建。
+商店版本还在准备中。可以到 [Releases](../../releases) 下载 `subjump-0.2.1-chrome.zip` / `-edge.zip`，解压后按下面的步骤加载；也可以按「开发者」步骤自行构建。
 
 ### 开发者
 
@@ -98,11 +98,11 @@ npm run smoke       # Playwright 加载扩展（默认 Edge）
 
 > Windows PowerShell 如果 `npm.ps1` 被执行策略拦截，把 `npm` 换成 `npm.cmd`。
 
-构建完成后，把 `release/subjump-0.2.0-chrome` 加载到浏览器：
+构建完成后，把 `release/subjump-0.2.1-chrome` 加载到浏览器：
 
 1. 打开 `chrome://extensions` 或 `edge://extensions`
 2. 开启右上角「开发者模式」
-3. 点「加载已解压的扩展程序」，选择 `release/subjump-0.2.0-chrome`（压缩包解压完后的文件夹）
+3. 点「加载已解压的扩展程序」，选择 `release/subjump-0.2.1-chrome`（压缩包解压完后的文件夹）
 
 ### 基本操作
 

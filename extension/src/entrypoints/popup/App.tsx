@@ -1,8 +1,6 @@
 import { useEffect, useState } from 'react';
 import { browser } from 'wxt/browser';
-import { PAGE_STYLES } from '@/ui/page-styles';
-import { handleGlassPointerMove } from '@/ui/glass';
-import { useDocumentThemeSync } from '@/ui/theme';
+import { formatTime, siteLabel } from '@/shared/format';
 import type { ContentCommand, ContentCommandMessage, ContentStatus } from '@/shared/protocol';
 import {
   formatBytes,
@@ -10,14 +8,11 @@ import {
   type OfflineVideoRecord,
 } from '@/storage/offline-videos';
 import { loadSettings, patchSettings } from '@/storage/settings';
-
-function formatDuration(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) return '0:00';
-  const total = Math.floor(seconds);
-  const mins = Math.floor(total / 60);
-  const secs = total % 60;
-  return `${mins}:${secs.toString().padStart(2, '0')}`;
-}
+import { GlassSwitch } from '@/ui/controls';
+import { handleGlassPointerMove } from '@/ui/glass';
+import { CheckIcon, DownloadIcon, SlidersIcon, VideoDownloadIcon } from '@/ui/icons';
+import { PAGE_STYLES } from '@/ui/page-styles';
+import { useDocumentThemeSync } from '@/ui/theme';
 
 export function PopupApp() {
   useDocumentThemeSync();
@@ -86,11 +81,11 @@ export function PopupApp() {
       } else if (command === 'toggle-translation') {
         setMessage(response?.translationEnabled ? '双语译文已开启。' : '双语译文已关闭。');
       } else if (command === 'download-subtitles') {
-        setMessage('已触发下载字幕文件（.srt）。');
+        setMessage('已触发下载双语字幕（.srt）。');
       } else if (command === 'download-video') {
         setMessage(
           response?.videoDownloading
-            ? '已开始下载视频到本地离线库，可在页面字幕栏查看进度。'
+            ? '已开始下载视频到离线库，可在字幕栏查看进度。'
             : '已切换视频下载任务。',
         );
       }
@@ -99,12 +94,11 @@ export function PopupApp() {
     }
   };
 
-  const toggleAdSkipGlobal = async (): Promise<void> => {
+  const toggleAdSkipGlobal = async (next: boolean): Promise<void> => {
     if (ready) {
       await send('toggle-autoskip-ads');
       return;
     }
-    const next = !autoSkipAds;
     await patchSettings({ autoSkipAds: next });
     setAutoSkipAds(next);
     setMessage(next ? '已全局开启自动跳过广告。' : '已全局关闭自动跳过广告。');
@@ -130,100 +124,144 @@ export function PopupApp() {
     >
       <style>{PAGE_STYLES}</style>
       <div className="pp-card">
-        <div className="pp-brand">
-          <div className="pg-logo">SJ</div>
-          <div style={{ minWidth: 0 }}>
-            <div style={{ fontWeight: 700, fontSize: 14 }}>SubJump</div>
-            <div style={{ fontSize: 11, color: 'var(--pg-dim)' }}>字幕跳句 · 词级同步 · 离线视频库</div>
+        <div className="pp-head">
+          <div className="pp-brand">
+            <div className="pg-logo">SJ</div>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontWeight: 700, fontSize: 14, lineHeight: 1.25 }}>SubJump</div>
+              <div style={{ fontSize: 11, color: 'var(--pg-dim)' }}>字幕跳句 · 词级同步 · 离线库</div>
+            </div>
           </div>
-        </div>
-
-        {ready && status?.title ? (
-          <div className="pp-video-title" title={status.title}>
-            {status.title}
-          </div>
-        ) : null}
-
-        <div className={`pp-status${ready ? ' ok' : ''}`}>
-          {loading
-            ? '正在检查当前页面…'
-            : ready
-              ? `${status?.site === 'youtube' ? 'YouTube' : 'B 站'} · ${status?.cueCount ?? 0} 句`
-              : supported
-                ? '当前页面尚未载入字幕（请打开视频等播放器就绪）'
-                : '当前非在线视频页；无网络时可直接浏览下方离线视频库。'}
-        </div>
-
-        <div className="pp-grid">
           <button
-            className={`pg-btn${ready && status?.overlayVisible ? ' active' : ''}`}
+            type="button"
+            className="pp-icon-btn"
+            onClick={openOptions}
+            title="打开完整设置"
+            aria-label="打开完整设置"
+          >
+            <SlidersIcon size={14} />
+          </button>
+        </div>
+
+        <div className={`pp-status-box${ready ? ' ok' : ''}`}>
+          {ready && status?.title ? (
+            <div className="pp-video-title" title={status.title}>
+              {status.title}
+            </div>
+          ) : null}
+          <div className="pp-status-meta">
+            <span className="pp-dot" aria-hidden="true" />
+            <span>
+              {loading
+                ? '正在检查当前页面…'
+                : ready && status?.site
+                  ? `${siteLabel(status.site)} · ${status.cueCount} 句字幕就绪`
+                  : supported
+                    ? '等待视频播放器加载字幕…'
+                    : '非在线视频页 · 可直接浏览离线库'}
+            </span>
+          </div>
+        </div>
+
+        <div className="pp-toggles">
+          <button
+            type="button"
+            className={`pp-tile${ready && status?.overlayVisible ? ' active' : ''}`}
             disabled={!ready}
             onClick={() => void send('toggle-overlay')}
           >
-            字幕层 {ready ? (status?.overlayVisible ? '开' : '关') : ''}
+            <span>视频字幕层</span>
+            <span className="pp-tile-state">{ready ? (status?.overlayVisible ? '开' : '关') : '—'}</span>
           </button>
           <button
-            className={`pg-btn${ready && status?.sidebarVisible ? ' active' : ''}`}
+            type="button"
+            className={`pp-tile${ready && status?.sidebarVisible ? ' active' : ''}`}
             disabled={!ready}
             onClick={() => void send('toggle-sidebar')}
           >
-            字幕栏 {ready ? (status?.sidebarVisible ? '开' : '关') : ''}
+            <span>右侧字幕栏</span>
+            <span className="pp-tile-state">{ready ? (status?.sidebarVisible ? '开' : '关') : '—'}</span>
           </button>
           <button
-            className={`pg-btn${ready && status?.autoPauseEnabled ? ' active' : ''}`}
+            type="button"
+            className={`pp-tile${ready && status?.autoPauseEnabled ? ' active' : ''}`}
             disabled={!ready}
             onClick={() => void send('toggle-autopause')}
           >
-            自动暂停 {ready ? (status?.autoPauseEnabled ? '开' : '关') : ''}
+            <span>句末暂停</span>
+            <span className="pp-tile-state">{ready ? (status?.autoPauseEnabled ? '开' : '关') : '—'}</span>
           </button>
           <button
-            className={`pg-btn${ready && status?.translationEnabled ? ' active' : ''}`}
+            type="button"
+            className={`pp-tile${ready && status?.translationEnabled ? ' active' : ''}`}
             disabled={!ready}
             onClick={() => void send('toggle-translation')}
           >
-            双语译文 {ready ? (status?.translationEnabled ? '开' : '关') : ''}
+            <span>双语译文</span>
+            <span className="pp-tile-state">{ready ? (status?.translationEnabled ? '开' : '关') : '—'}</span>
           </button>
+        </div>
+
+        <div className="pp-switch-bar">
+          <GlassSwitch
+            variant="page"
+            label="自动跳过视频广告"
+            checked={autoSkipAds}
+            onChange={(checked) => void toggleAdSkipGlobal(checked)}
+          />
+        </div>
+
+        <div className="pp-actions-row">
           <button
+            type="button"
             className="pg-btn"
             disabled={!ready}
             onClick={() => void send('download-subtitles')}
           >
+            <DownloadIcon size={13} />
             下载字幕
           </button>
           <button
+            type="button"
             className={`pg-btn${ready && (status?.videoDownloading || status?.offlineSaved) ? ' active' : ''}`}
             disabled={!ready}
             onClick={() => void send('download-video')}
           >
-            {status?.videoDownloading
-              ? `下载 ${Math.round((status.videoDownloadProgress ?? 0) * 100)}%`
-              : status?.offlineSaved
-                ? '已存本地'
-                : '下载视频'}
-          </button>
-          <button
-            className={`pg-btn${autoSkipAds ? ' active' : ''}`}
-            onClick={() => void toggleAdSkipGlobal()}
-          >
-            自动跳广告 {autoSkipAds ? '开' : '关'}
+            {status?.videoDownloading ? (
+              <>
+                <VideoDownloadIcon size={13} />
+                下载 {Math.round((status.videoDownloadProgress ?? 0) * 100)}%
+              </>
+            ) : status?.offlineSaved ? (
+              <>
+                <CheckIcon size={13} />
+                已存离线库
+              </>
+            ) : (
+              <>
+                <VideoDownloadIcon size={13} />
+                下载视频
+              </>
+            )}
           </button>
         </div>
 
         <div className="pp-offline">
           <div className="pp-offline-head">
-            <span>本地离线视频（{offlineVideos.length}）</span>
-            <button className="pp-link" onClick={() => openLibrary()}>
-              打开离线库 →
+            <span>离线视频库（{offlineVideos.length}）</span>
+            <button type="button" className="pp-link" onClick={() => openLibrary()}>
+              全部视频 →
             </button>
           </div>
           {offlineVideos.length === 0 ? (
             <div className="pg-note" style={{ marginTop: 0 }}>
-              暂无离线视频；在 YouTube / B 站点击「下载视频」即可离线浏览跳句。
+              暂无离线视频；在 YouTube / B 站点击「下载视频」即可断网跳句学习。
             </div>
           ) : (
             <div className="pp-offline-list">
-              {offlineVideos.slice(0, 6).map((item) => (
+              {offlineVideos.slice(0, 5).map((item) => (
                 <button
+                  type="button"
                   key={item.id}
                   className="pp-offline-item"
                   onClick={() => openLibrary(item.id)}
@@ -231,12 +269,7 @@ export function PopupApp() {
                 >
                   <div className="pp-offline-title">{item.title}</div>
                   <div className="pp-offline-meta">
-                    {item.site === 'youtube' ? 'YouTube' : item.site === 'bilibili' ? 'B 站' : '本地'}
-                    {' · '}
-                    {formatDuration(item.duration)}
-                    {' · '}
-                    {item.cues.length} 句
-                    {' · '}
+                    {siteLabel(item.site)} · {formatTime(item.duration)} · {item.cues.length} 句 ·{' '}
                     {formatBytes(item.totalBytes)}
                   </div>
                 </button>
@@ -245,11 +278,11 @@ export function PopupApp() {
           )}
         </div>
 
-        {message ? <div className="pg-note">{message}</div> : null}
+        {message ? <div className="pg-note" style={{ marginTop: 0 }}>{message}</div> : null}
 
         <div className="pp-footer">
           <span>v{browser.runtime.getManifest().version}</span>
-          <button className="pp-link" onClick={openOptions}>
+          <button type="button" className="pp-link" onClick={openOptions}>
             设置（翻译 / 快捷键 / 存储）
           </button>
         </div>

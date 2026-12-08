@@ -15,7 +15,7 @@ export default defineConfig({
   manifest: {
     name: 'SubJump — 字幕跳句',
     description: '在 YouTube 与 B 站逐句跳转、双语对照、倍速快捷键，并支持离线视频库。',
-    version: '0.2.0',
+    version: '0.2.1',
     key: EXTENSION_KEY,
     permissions: ['storage', 'unlimitedStorage', 'tts'],
     host_permissions: [
