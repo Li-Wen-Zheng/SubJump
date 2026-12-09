@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { languageBase, languageMatches, normalizeLanguageCode } from '../src';
 
 describe('语言码归一化', () => {
-  it('去掉 B 站 ai- 前缀并统一大小写', () => {
+  it('去掉 ai- 前缀并统一大小写', () => {
     expect(normalizeLanguageCode('ai-en')).toBe('en');
     expect(normalizeLanguageCode('AI_ZH')).toBe('zh');
     expect(normalizeLanguageCode('EN-US')).toBe('en-us');

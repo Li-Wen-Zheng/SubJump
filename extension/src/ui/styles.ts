@@ -803,6 +803,48 @@ export const UI_STYLES = `
   grid-template-columns: 1fr 1fr;
   gap: 6px;
 }
+.sj-effect-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+.sj-effect-pill {
+  appearance: none;
+  border: 1px solid var(--sj-border);
+  background: var(--sj-bg);
+  color: var(--sj-dim);
+  border-radius: 8px;
+  padding: 5px 6px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  text-align: center;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition:
+    transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 150ms ease,
+    background-color 150ms ease,
+    color 150ms ease;
+}
+.sj-effect-pill:hover {
+  border-color: var(--sj-accent);
+  color: var(--sj-text);
+}
+.sj-effect-pill:active { transform: scale(0.95); }
+.sj-effect-pill.is-active {
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.24), rgba(96, 165, 250, 0.12));
+  border-color: rgba(96, 165, 250, 0.5);
+  color: var(--sj-accent);
+  font-weight: 600;
+}
+.sj-effect-desc {
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--sj-dim);
+}
 .sj-pop-btn {
   border: 1px solid var(--sj-glass-border);
   background: var(--sj-glass-bg);
@@ -835,38 +877,151 @@ export const UI_STYLES = `
 .sj-pop-btn:active:not(:disabled) { transform: scale(0.95); }
 .sj-pop-btn:disabled { opacity: 0.45; cursor: default; }
 
-/* ---------- 字幕流 ---------- */
+/* ---------- 字幕流（60/120fps GPU 合成滚动容器） ---------- */
+.sj-list-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  contain: layout style paint;
+  background: var(--sj-bg);
+}
 .sj-list {
   flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
   position: relative;
+  z-index: 2;
+  background: transparent;
   pointer-events: auto;
+  overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: var(--sj-border) transparent;
 }
 .sj-list::-webkit-scrollbar { width: 6px; }
 .sj-list::-webkit-scrollbar-thumb { background: var(--sj-border); border-radius: 4px; }
+.sj-list[data-following="1"][data-motion="cascade"],
+.sj-list[data-following="1"][data-motion="spring"],
+.sj-list[data-following="1"][data-motion="stage"],
+.sj-list[data-following="1"][data-motion="teleprompter"] {
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 7%, #000 93%, transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0%, #000 7%, #000 93%, transparent 100%);
+}
+.sj-list-inner {
+  will-change: transform;
+}
 
-.sj-active-indicator {
+/* Mode B (expo): 全程 GPU 合成滑轨，零 height 布局动画 */
+.sj-gpu-fill {
   position: absolute;
   left: 0;
   top: 0;
   width: 100%;
+  height: 100px;
+  transform-origin: top left;
   background: var(--sj-current-bg);
-  border-left: 3px solid var(--sj-accent);
-  box-shadow: inset 0 1px 0 var(--sj-current-border), inset 0 -1px 0 var(--sj-current-border);
   pointer-events: none;
   z-index: 0;
-  will-change: transform, height;
-  transition:
-    transform 300ms cubic-bezier(0.22, 1, 0.36, 1),
-    height 240ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 180ms ease;
-  animation: sj-indicator-in 180ms ease both;
+  opacity: 0;
+  will-change: transform;
 }
-@keyframes sj-indicator-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
+.sj-gpu-bar {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 3px;
+  height: 100px;
+  transform-origin: top left;
+  background: var(--sj-accent);
+  box-shadow: 0 0 10px var(--sj-accent-glow);
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  will-change: transform;
+}
+.sj-gpu-hairline {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 1px;
+  background: var(--sj-current-border);
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  will-change: transform;
+}
+
+/* Mode C (stage): 固定黄金读区聚光灯窗（位于 .sj-list-stage 底层，不随内容滚动） */
+.sj-stage-lens-wrap {
+  position: absolute;
+  inset: 0 8px 0 8px;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0;
+  transition: opacity 180ms ease;
+}
+.sj-stage-lens-bg {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 100px;
+  transform-origin: top center;
+  background: linear-gradient(180deg, var(--sj-current-bg), rgba(59, 130, 246, 0.05));
+  will-change: transform;
+}
+.sj-stage-rail {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--sj-accent) 18%, var(--sj-accent) 82%, transparent);
+  opacity: 0.55;
+  will-change: transform;
+}
+.sj-stage-pin {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 3px;
+  height: 100px;
+  border-radius: 99px;
+  transform-origin: top center;
+  background: var(--sj-accent);
+  box-shadow: 0 0 12px var(--sj-accent-glow);
+  will-change: transform;
+}
+
+/* Mode F (deadzone): 视口级 clip-path 玻璃胶囊，兼容万句长视频且零重排 */
+.sj-dz-wrap {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+.sj-dz-capsule {
+  position: absolute;
+  inset: 0;
+  background: var(--sj-current-bg);
+  will-change: clip-path;
+}
+.sj-dz-bar {
+  position: absolute;
+  left: 7px;
+  top: 0;
+  width: 3px;
+  height: 100px;
+  border-radius: 99px;
+  transform-origin: top left;
+  background: var(--sj-accent);
+  box-shadow: 0 0 10px var(--sj-accent-glow);
+  will-change: transform;
 }
 
 .sj-row {
@@ -878,25 +1033,135 @@ export const UI_STYLES = `
   cursor: pointer;
   user-select: none;
   z-index: 1;
-  transition: background 220ms ease, border-color 220ms ease;
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+.sj-list[data-motion] .sj-row:hover {
+  opacity: 1 !important;
 }
 .sj-row:not(.is-current):hover { background: var(--sj-hover); }
 .sj-row.is-current:hover { background: rgba(128, 128, 128, 0.05); }
 
+/* 卡片系模式（cascade / spring / stage / deadzone）：去掉横线，强化独立卡片层次 */
+.sj-list[data-motion="cascade"] .sj-row,
+.sj-list[data-motion="spring"] .sj-row,
+.sj-list[data-motion="stage"] .sj-row,
+.sj-list[data-motion="deadzone"] .sj-row {
+  border-left: none;
+  border-bottom-color: transparent;
+  padding: 9px 14px;
+}
+.sj-list[data-motion="cascade"] .sj-row {
+  transform-origin: 18% center;
+  will-change: transform, opacity;
+}
+.sj-list[data-motion="spring"] .sj-row,
+.sj-list[data-motion="stage"] .sj-row {
+  transform-origin: left center;
+}
+
+/* Mode E (cascade) & Mode A (spring) 的零重排圆角高亮卡（纯 opacity/transform 合成） */
+.sj-list[data-motion="cascade"] .sj-row::before,
+.sj-list[data-motion="spring"] .sj-row::before {
+  content: "";
+  position: absolute;
+  inset: 3px 7px;
+  border-radius: 10px;
+  background: var(--sj-current-bg);
+  border: 1px solid var(--sj-current-border);
+  box-shadow: 0 4px 16px rgba(37, 99, 235, 0.12), inset 0 1px 0 var(--sj-glass-hi, var(--sj-glass-highlight));
+  opacity: 0;
+  transform: scale(0.985);
+  transition:
+    opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+  z-index: -1;
+}
+.sj-list[data-motion="cascade"] .sj-row.is-current::before,
+.sj-list[data-motion="spring"] .sj-row.is-current::before {
+  opacity: 1;
+  transform: scale(1);
+}
+.sj-list[data-motion="cascade"] .sj-row::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: 11px;
+  bottom: 11px;
+  width: 3px;
+  border-radius: 99px;
+  background: var(--sj-accent);
+  box-shadow: 0 0 10px var(--sj-accent-glow);
+  opacity: 0;
+  transform: scaleY(0.35);
+  transition: opacity 200ms ease, transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+.sj-list[data-motion="cascade"] .sj-row.is-current::after {
+  opacity: 1;
+  transform: scaleY(1);
+}
+.sj-list[data-motion="cascade"] .sj-row:not(.is-current):hover,
+.sj-list[data-motion="spring"] .sj-row:not(.is-current):hover,
+.sj-list[data-motion="stage"] .sj-row:not(.is-current):hover,
+.sj-list[data-motion="deadzone"] .sj-row:not(.is-current):hover {
+  background: transparent;
+}
+.sj-list[data-motion="cascade"] .sj-row:not(.is-current):hover::before,
+.sj-list[data-motion="spring"] .sj-row:not(.is-current):hover::before {
+  opacity: 0.45;
+  background: var(--sj-hover);
+  border-color: var(--sj-border);
+  box-shadow: none;
+  transform: scale(1);
+}
+
+/* Mode C / F 在用户手动暂停跟随时，为当前句保留柔和回退底色 */
+.sj-list[data-following="0"][data-motion="stage"] .sj-row.is-current,
+.sj-list[data-following="0"][data-motion="deadzone"] .sj-row.is-current {
+  background: var(--sj-current-bg);
+  border-radius: 10px;
+}
+
+/* Mode D (teleprompter): 当前句高亮底与实时语音进度光丝 */
+.sj-list[data-motion="teleprompter"] .sj-row.is-current {
+  background: var(--sj-current-bg);
+  border-left-color: var(--sj-accent);
+}
+.sj-tp-bar {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 2px;
+  height: 2px;
+  border-radius: 99px;
+  background: var(--sj-accent);
+  box-shadow: 0 0 8px var(--sj-accent-glow);
+  transform-origin: left center;
+  transform: scaleX(0);
+  will-change: transform;
+  pointer-events: none;
+}
+
 .sj-row.is-upcoming .sj-row-text { color: var(--sj-upcoming); }
 .sj-row.is-upcoming .sj-row-translation { color: var(--sj-upcoming); opacity: 0.85; }
 
-.sj-row.is-past {
+.sj-row.is-past .sj-row-time { color: var(--sj-accent); opacity: 0.85; }
+.sj-row.is-past .sj-row-text { color: var(--sj-passed); }
+.sj-row.is-past .sj-row-translation { color: var(--sj-dim); }
+.sj-list[data-motion="expo"] .sj-row.is-past,
+.sj-list[data-motion="teleprompter"] .sj-row.is-past {
   background: var(--sj-past-bg);
   border-left-color: rgba(96, 165, 250, 0.42);
 }
-.sj-row.is-past .sj-row-time { color: var(--sj-accent); opacity: 0.88; }
-.sj-row.is-past .sj-row-text { color: var(--sj-passed); }
-.sj-row.is-past .sj-row-translation { color: var(--sj-dim); }
 
 .sj-row.is-current { background: transparent; border-left-color: transparent; }
 .sj-row.is-current .sj-row-time { color: var(--sj-accent); font-weight: 600; }
-.sj-row.is-current .sj-row-text { color: var(--sj-text); font-weight: 600; }
+/* 固定字重 500 + 微描边提亮，彻底消除切句时 400→600 换行引起的高度抖动 */
+.sj-row.is-current .sj-row-text {
+  color: var(--sj-text);
+  text-shadow: 0 0 0.01px currentColor;
+}
 .sj-row.is-current .sj-row-translation { color: var(--sj-passed); opacity: 1; }
 .sj-row.is-loop { box-shadow: inset 0 0 0 1px var(--sj-current-border); }
 
@@ -970,10 +1235,11 @@ export const UI_STYLES = `
 
 .sj-row-text {
   font-size: var(--sj-sb-size, 15px);
+  font-weight: 500;
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
-  transition: color 220ms ease;
+  transition: color 200ms ease;
 }
 .sj-row-translation {
   margin-top: 2px;
@@ -994,12 +1260,11 @@ export const UI_STYLES = `
 }
 
 .sj-follow {
-  position: sticky;
+  position: absolute;
   bottom: 12px;
   left: 50%;
   transform: translateX(-50%);
   display: block;
-  margin: 0 auto;
   appearance: none;
   border: 1px solid var(--sj-glass-border);
   background: var(--sj-popover-bg);
@@ -1011,7 +1276,7 @@ export const UI_STYLES = `
   font-weight: 600;
   cursor: pointer;
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28), inset 0 1px 0 var(--sj-glass-highlight);
-  z-index: 2;
+  z-index: 6;
   transition:
     transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
     border-color 150ms ease,
@@ -1090,13 +1355,23 @@ export const UI_STYLES = `
   color: #ffffff;
   box-shadow: 0 0 20px var(--sj-accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.55);
 }
-.sj-dock-play.is-playing { animation: sj-glass-pulse 2.2s ease-in-out infinite; }
+/* 改为 GPU 合成的伪元素微呼吸，避免无限 box-shadow 触发主线程每帧重绘 */
+.sj-dock-play.is-playing::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(circle at 50% 35%, rgba(255, 255, 255, 0.36), transparent 72%);
+  opacity: 0;
+  pointer-events: none;
+  animation: sj-glass-pulse 2.2s ease-in-out infinite;
+}
 @keyframes sj-glass-pulse {
   0%, 100% {
-    box-shadow: 0 0 12px var(--sj-accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.4);
+    opacity: 0.12;
   }
   50% {
-    box-shadow: 0 0 22px var(--sj-accent-glow), 0 0 0 4px var(--sj-accent-soft), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+    opacity: 0.65;
   }
 }
 
@@ -1324,14 +1599,16 @@ export const UI_STYLES = `
 
 @media (prefers-reduced-motion: reduce) {
   .sj-overlay-inner,
-  .sj-active-indicator,
   .sj-popover,
-  .sj-dock-play.is-playing,
+  .sj-dock-play.is-playing::before,
   .sj-anim-ccw,
   .sj-anim-cw,
   .sj-anim-pop { animation: none !important; }
-  .sj-active-indicator,
+  .sj-stage-lens-wrap,
+  .sj-dz-wrap,
   .sj-row,
+  .sj-row::before,
+  .sj-row::after,
   .sj-row-time,
   .sj-row-text,
   .sj-row-translation,
@@ -1340,6 +1617,7 @@ export const UI_STYLES = `
   .sj-seg-indicator,
   .sj-switch,
   .sj-switch-thumb,
+  .sj-effect-pill,
   .sj-pop-btn,
   .sj-media-btn,
   .sj-dock-btn,

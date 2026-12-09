@@ -14,22 +14,6 @@ export interface PagePlayerInfo {
   tracks: Track[];
 }
 
-export interface PageBilibiliPage {
-  cid: string;
-  page: number;
-  part: string;
-}
-
-export interface PageBilibiliInfo {
-  aid: string;
-  bvid: string;
-  cid: string;
-  title: string;
-  isLive: boolean;
-  isBangumi: boolean;
-  pages: PageBilibiliPage[];
-}
-
 export interface PageHookedUrl {
   url: string;
   language?: string;
@@ -41,11 +25,9 @@ export type PageMethod =
   | 'player.hookedUrl'
   | 'player.streams'
   | 'player.innertubeStreams'
+  | 'player.sabrConfig'
   | 'player.skipAd'
   | 'player.poToken'
-  | 'bilibili.info'
-  | 'bilibili.hookedSubtitle'
-  | 'bilibili.playInfo'
   | 'builtin.availability'
   | 'builtin.translate';
 
@@ -103,13 +85,63 @@ export interface PagePoTokenParams {
 }
 
 export interface PagePoTokenEntry {
-  binding: 'video' | 'visitor';
+  binding: 'delegated' | 'datasync' | 'visitor' | 'video';
   token: string;
 }
 
 export interface PagePoTokenResult {
   tokens: PagePoTokenEntry[];
   visitorData?: string;
+  loggedIn?: boolean;
+}
+
+/** 从播放器响应中提取的可序列化 SABR 原始格式对象（供 googlevideo buildSabrFormat 使用） */
+export interface RawSabrFormat {
+  itag: number;
+  lastModified?: string;
+  xtags?: string;
+  fps?: number;
+  width?: number;
+  height?: number;
+  mimeType?: string;
+  audioQuality?: string;
+  audioChannels?: number;
+  bitrate: number;
+  averageBitrate?: number;
+  quality?: string;
+  qualityLabel?: string;
+  audioTrack?: { id?: string };
+  colorInfo?: Record<string, unknown>;
+  isDrc?: boolean;
+  isVb?: boolean;
+  isSr?: boolean;
+  approxDurationMs?: string;
+  contentLength?: string;
+  targetDurationSec?: number;
+}
+
+export interface PageSabrClientInfo {
+  clientName: number;
+  clientVersion: string;
+  hl?: string;
+  osName?: string;
+  osVersion?: string;
+  deviceMake?: string;
+  deviceModel?: string;
+}
+
+/** 页面采集到的 SABR 会话配置，用于后台 googlevideo SabrStream 无感下载 */
+export interface PageSabrConfig {
+  videoId: string;
+  serverAbrStreamingUrl: string;
+  videoPlaybackUstreamerConfig: string;
+  formats: RawSabrFormat[];
+  clientInfo: PageSabrClientInfo;
+  /** 是否已捕获到由页面播放器解算好的 n 参数（或原始 URL 本身不含 n） */
+  hasSolvedN: boolean;
+  /** 拦截到的真实播放器 VideoPlaybackAbrRequest protobuf（base64），内含已生效的 poToken / clientInfo */
+  capturedBodyBase64?: string;
+  isPostLiveDvr?: boolean;
 }
 
 /** 在页面上下文请求 Innertube 播放流（同源请求可拿到直链） */
@@ -229,8 +261,8 @@ export type BackgroundRequest =
   | { type: 'subjump:open-options' }
   | { type: 'subjump:open-library'; videoId?: string }
   | { type: 'subjump:offline-check'; id: string }
-  | { type: 'subjump:yt-innertube-streams'; videoId: string; visitorData?: string }
   | { type: 'subjump:dict-lookup'; word: string }
+  | { type: 'subjump:dict-phrases' }
   | { type: 'subjump:speak'; text: string; rate?: number }
   | { type: 'subjump:speak-stop' };
 
@@ -239,8 +271,8 @@ export type BackgroundResponse =
       ok: true;
       texts: string[];
       exists?: boolean;
-      streams?: PageYouTubeStreams;
       dict?: DictLookupResult;
+      phrases?: string[];
     }
   | { ok: false; error: string; code?: 'permission' | 'rate-limit' | 'config' | 'network' };
 
@@ -264,6 +296,18 @@ export interface OfflinePortStartMeta {
   thumbDataUrl?: string;
 }
 
+export interface OfflineSabrPlan {
+  videoId: string;
+  serverAbrStreamingUrl: string;
+  videoPlaybackUstreamerConfig: string;
+  formats: RawSabrFormat[];
+  clientInfo: PageSabrClientInfo;
+  poTokens: string[];
+  capturedBodyBase64?: string;
+  targetHeight?: number;
+  isPostLiveDvr?: boolean;
+}
+
 export type OfflinePortClientMessage =
   | { type: 'start'; meta: OfflinePortStartMeta }
   | {
@@ -276,6 +320,11 @@ export type OfflinePortClientMessage =
         audioLength?: number;
         useQueryRange: boolean;
       };
+    }
+  | {
+      type: 'fetch-and-save-sabr';
+      meta: OfflinePortStartMeta;
+      plan: OfflineSabrPlan;
     }
   | { type: 'chunk'; kind: 'video' | 'audio'; index: number; dataBase64: string }
   | {
@@ -291,7 +340,7 @@ export type OfflinePortServerMessage =
   | { type: 'ready' }
   | { type: 'ack'; key: string }
   | { type: 'progress'; progress: number; loadedBytes: number; totalBytes: number; statusText: string }
-  | { type: 'done'; id: string; totalBytes: number }
+  | { type: 'done'; id: string; totalBytes: number; videoHeight?: number }
   | { type: 'aborted' }
   | { type: 'error'; error: string };
 
@@ -314,7 +363,7 @@ export interface ContentCommandMessage {
 
 export interface ContentStatus {
   ready: boolean;
-  site: 'youtube' | 'bilibili' | null;
+  site: 'youtube' | null;
   title: string;
   cueCount: number;
   overlayVisible: boolean;

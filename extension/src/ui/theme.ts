@@ -9,12 +9,6 @@ export function detectSystemTheme(site?: Site): 'dark' | 'light' {
   if (typeof document !== 'undefined') {
     const html = document.documentElement;
     if (site === 'youtube' && html.hasAttribute('dark')) return 'dark';
-    if (
-      site === 'bilibili' &&
-      (html.classList.contains('bili-dark') || html.getAttribute('data-theme') === 'dark')
-    ) {
-      return 'dark';
-    }
   }
   return 'light';
 }

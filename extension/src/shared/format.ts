@@ -21,9 +21,8 @@ export function formatTime(seconds: number, fallback = '0:00'): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
-export function siteLabel(site: 'youtube' | 'bilibili' | 'local'): string {
+export function siteLabel(site: 'youtube' | 'local' | string): string {
   if (site === 'youtube') return 'YouTube';
-  if (site === 'bilibili') return 'B 站';
   return '本地文件';
 }
 

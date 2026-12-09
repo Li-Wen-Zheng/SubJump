@@ -159,7 +159,7 @@ window['havuokmhhs-0'].bevasrs.wpc
 
 后续风险 / 待办：
 
-- 部分视频可能仅提供 SABR 会话流，届时需要实现 Phase 2：后台 SABR/UMP 客户端。
+- 部分视频可能仅提供 SABR 会话流，届时需要实现 Phase 2：后台 SABR/UMP 客户端。（已在 [0014-youtube-sabr-background-download.md](./0014-youtube-sabr-background-download.md) 实现并落地）
 - 客户端版本会随 YouTube 更新失效，需要定期校准客户端版本号。
 - 高频下载可能触发访客限流，需要控制请求频率。
 - 后台 Innertube 旧代码已不再被调用，可在后续清理。

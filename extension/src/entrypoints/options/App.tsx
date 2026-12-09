@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { DOWNLOAD_QUALITY_OPTIONS, type DownloadQuality } from '@subjump/core';
 import { browser } from 'wxt/browser';
 import {
@@ -22,6 +22,7 @@ import {
   DEFAULT_SHORTCUTS,
   ENGINE_LABELS,
   SHORTCUT_ACTIONS,
+  SIDEBAR_SCROLL_EFFECTS,
   TARGET_LANGUAGES,
   TRANSLATION_CACHE_KEY,
   eventToShortcut,
@@ -35,7 +36,13 @@ import {
   type WordHighlightStyle,
 } from '@/storage/settings';
 import { engineOrigin } from '@/translate/engines';
-import { GlassSwitch, SlidingSegmented } from '@/ui/controls';
+import {
+  BG_MODE_OPTIONS,
+  GlassSwitch,
+  HIGHLIGHT_OPTIONS,
+  SlidingSegmented,
+  THEME_OPTIONS,
+} from '@/ui/controls';
 import { handleGlassPointerMove, rangePctStyle } from '@/ui/glass';
 import { PAGE_STYLES } from '@/ui/page-styles';
 import { useDocumentThemeSync } from '@/ui/theme';
@@ -58,29 +65,6 @@ interface TranslatorConstructor {
 function getTranslatorConstructor(): TranslatorConstructor | null {
   return (window as unknown as { Translator?: TranslatorConstructor }).Translator ?? null;
 }
-
-const THEME_OPTIONS = [
-  ['auto', '跟随系统'],
-  ['light', '浅色'],
-  ['dark', '深色'],
-] as const;
-
-const BG_MODE_OPTIONS = [
-  ['transparent', '纯透明'],
-  ['frosted', '轻磨砂'],
-  ['soft-pill', '柔暗底'],
-  ['gradient', '渐隐带'],
-] as const;
-
-const HIGHLIGHT_OPTIONS = [
-  ['soft-tint', '柔蓝底块'],
-  ['underline', '蓝线底标'],
-] as const;
-
-const PRESET_OPTIONS = [
-  ['bilibili-safe', 'B 站安全'],
-  ['lr', 'LR 兼容'],
-] as const;
 
 const ORDER_OPTIONS = [
   ['original-first', '原文在上'],
@@ -388,14 +372,6 @@ export function OptionsApp() {
     setSaveState('本地离线视频已全部清除。');
   };
 
-  const shortcutHint = useMemo(() => {
-    if (!settings) return '';
-    if (settings.shortcutPreset === 'bilibili-safe') {
-      return 'B 站安全预设：下一句默认 Alt+→，不占用弹幕 D 键；1.5x 倍速默认 V 键，不占用 YouTube 原生字幕 C 键。';
-    }
-    return 'LR 兼容预设：A 上一句 / S 重播 / D 下一句 / Q 自动暂停 / R 循环 / Z X V 倍速。';
-  }, [settings]);
-
   const folderPermissionLabel =
     folderPermission === 'granted'
       ? '已授权写入'
@@ -416,7 +392,7 @@ export function OptionsApp() {
     { id: 'playback', label: '播放与字幕', meta: settings.targetLanguage },
     { id: 'visual', label: '视觉与词典', meta: `${settings.overlayFontSize}px` },
     { id: 'translation', label: '翻译引擎', meta: settings.translationEnabled ? settings.engine : '已关' },
-    { id: 'shortcuts', label: '快捷键', meta: settings.shortcutPreset === 'lr' ? 'LR' : 'B站安全' },
+    { id: 'shortcuts', label: '快捷键' },
     {
       id: 'storage',
       label: '离线与存储',
@@ -460,7 +436,10 @@ export function OptionsApp() {
                 key={item.id}
                 type="button"
                 className={`pg-nav-btn${section === item.id ? ' is-active' : ''}`}
-                onClick={() => setSection(item.id)}
+                onClick={() => {
+                  setListening(null);
+                  setSection(item.id);
+                }}
               >
                 <span>{item.label}</span>
                 {item.meta ? <span className="pg-nav-meta">{item.meta}</span> : null}
@@ -482,7 +461,7 @@ export function OptionsApp() {
                       type="text"
                       value={settings.sourceLanguage}
                       placeholder="en"
-                      onChange={(event) => update({ sourceLanguage: event.target.value.trim() || 'en' })}
+                      onChange={(event) => update({ sourceLanguage: event.target.value })}
                     />
                   </label>
                   <label className="pg-field">
@@ -603,6 +582,29 @@ export function OptionsApp() {
                   </label>
                 </div>
 
+                <div className="pg-section-label">侧栏滚动动效（60fps GPU 合成）</div>
+                <div className="pg-effect-grid" role="radiogroup" aria-label="侧栏滚动动效">
+                  {SIDEBAR_SCROLL_EFFECTS.map((opt) => {
+                    const active = settings.sidebarScrollEffect === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        className={`pg-effect-card${active ? ' is-active' : ''}`}
+                        onClick={() => update({ sidebarScrollEffect: opt.value })}
+                      >
+                        <span className="pg-effect-card-title">
+                          <span>{opt.label}</span>
+                          {active ? <span>✓</span> : null}
+                        </span>
+                        <span className="pg-effect-card-desc">{opt.description}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
                 <div className="pg-section-label">视频内字幕背景与双语</div>
                 <div className="pg-grid" style={{ marginBottom: 14 }}>
                   <div className="pg-field">
@@ -678,6 +680,13 @@ export function OptionsApp() {
                     note="鼠标移动到视频或侧栏字幕的英文单词时，即时弹出离线释义卡片。"
                     checked={settings.hoverDictEnabled}
                     onChange={(value) => update({ hoverDictEnabled: value })}
+                  />
+                  <GlassSwitch
+                    variant="page"
+                    label="词组/固定搭配下划线"
+                    note="自动在常用短语动词、固定搭配与日常复合词下显示虚线，悬停直接查词组释义。"
+                    checked={settings.phraseUnderlineEnabled}
+                    onChange={(value) => update({ phraseUnderlineEnabled: value })}
                   />
                   <GlassSwitch
                     variant="page"
@@ -928,22 +937,9 @@ export function OptionsApp() {
             {section === 'shortcuts' ? (
               <section className="pg-card">
                 <h2>快捷键</h2>
-                <p className="pg-card-desc">点击右侧按键胶囊后按下新组合键；输入框及输入法组合态下自动避让。</p>
-                <div className="pg-grid" style={{ alignItems: 'center' }}>
-                  <div className="pg-field">
-                    <span>快捷键预设</span>
-                    <SlidingSegmented
-                      prefix="pg"
-                      fullWidth
-                      options={PRESET_OPTIONS}
-                      value={settings.shortcutPreset}
-                      onChange={(preset) => update({ shortcutPreset: preset })}
-                    />
-                  </div>
-                  <div className="pg-note" style={{ marginTop: 14 }}>
-                    {shortcutHint}
-                  </div>
-                </div>
+                <p className="pg-card-desc">
+                  点击右侧按键胶囊后按下新组合键；输入框及输入法组合态下自动避让。默认按键：A 上一句 / S 重播 / D 下一句 / Q 自动暂停 / R 循环 / Z X V 倍速（不占用 YouTube 原生字幕 C 键）。
+                </p>
 
                 <table className="pg-table" style={{ marginTop: 14 }}>
                   <tbody>
@@ -977,9 +973,6 @@ export function OptionsApp() {
                   >
                     恢复默认按键
                   </button>
-                  <span className="pg-note" style={{ marginTop: 0 }}>
-                    B 站安全预设仅在「下一句」为默认 D 时自动映射为 Alt+→。
-                  </span>
                 </div>
               </section>
             ) : null}
@@ -1119,7 +1112,7 @@ export function OptionsApp() {
         </div>
 
         <footer className="pg-footer">
-          SubJump v{browser.runtime.getManifest().version} · 非 Google / 哔哩哔哩官方产品 · 仅处理当前页面已加载的字幕
+          SubJump v{browser.runtime.getManifest().version} · 非 Google / YouTube 官方产品 · 仅处理当前页面已加载的字幕
         </footer>
       </main>
     </div>

@@ -5,7 +5,7 @@
 <h1 align="center">SubJump</h1>
 
 <p align="center">
-  在 YouTube 与 B 站看视频时，逐句跳转、双语对照、倍速快捷键。
+  在 YouTube 看视频时，逐句跳转、双语对照、倍速快捷键。
 </p>
 
 <p align="center">
@@ -18,14 +18,14 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3b82f6.svg" alt="License: MIT" /></a>
-  <a href="../../releases"><img src="https://img.shields.io/badge/release-v0.2.1-3b82f6.svg" alt="Release: v0.2.1" /></a>
+  <a href="../../releases"><img src="https://img.shields.io/badge/release-v0.3.0-3b82f6.svg" alt="Release: v0.3.0" /></a>
   <img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-3b82f6.svg" alt="Platform: Chrome / Edge" />
   <img src="https://img.shields.io/badge/language-TypeScript-3178C6.svg" alt="TypeScript" />
 </p>
 
 ## 这是什么
 
-SubJump 是一个 Chrome / Edge 浏览器扩展，用来把 YouTube 和 B 站的视频变成可逐句学习的材料：
+SubJump 是一个 Chrome / Edge 浏览器扩展，用来把 YouTube 视频变成可逐句学习的材料：
 
 - **逐句跳转**：上一句 / 重播 / 下一句、句末自动暂停、单句循环
 - **双语字幕**：播放器内显示当前句，右侧完整字幕栏；原文/译文顺序、字号可调
@@ -35,7 +35,7 @@ SubJump 是一个 Chrome / Edge 浏览器扩展，用来把 YouTube 和 B 站的
 - **离线视频**：按指定分辨率把当前视频和字幕下载到本地 IndexedDB，断网时仍可逐句播放；可导出到自选文件夹，也支持导入本地视频与字幕
 - **本地优先**：不设账号、不依赖自有服务器；字幕、翻译和离线数据都在用户浏览器里完成
 
-> 当前版本 `0.2.1`，还未提交 Chrome / Edge 商店；可以先按下面的开发者步骤构建并加载未打包扩展。
+> 当前版本 `0.3.0`，还未提交 Chrome / Edge 商店；可以先按下面的开发者步骤构建并加载未打包扩展。
 
 ## 效果展示
 
@@ -64,7 +64,7 @@ SubJump 是一个 Chrome / Edge 浏览器扩展，用来把 YouTube 和 B 站的
 
 ### 普通用户
 
-商店版本还在准备中。可以到 [Releases](../../releases) 下载 `subjump-0.2.1-chrome.zip` / `-edge.zip`，解压后按下面的步骤加载；也可以按「开发者」步骤自行构建。
+商店版本还在准备中。可以到 [Releases](../../releases) 下载 `subjump-0.3.0-chrome.zip` / `-edge.zip`，解压后按下面的步骤加载；也可以按「开发者」步骤自行构建。
 
 ### 开发者
 
@@ -98,15 +98,15 @@ npm run smoke       # Playwright 加载扩展（默认 Edge）
 
 > Windows PowerShell 如果 `npm.ps1` 被执行策略拦截，把 `npm` 换成 `npm.cmd`。
 
-构建完成后，把 `release/subjump-0.2.1-chrome` 加载到浏览器：
+构建完成后，把 `release/subjump-0.3.0-chrome` 加载到浏览器：
 
 1. 打开 `chrome://extensions` 或 `edge://extensions`
 2. 开启右上角「开发者模式」
-3. 点「加载已解压的扩展程序」，选择 `release/subjump-0.2.1-chrome`（压缩包解压完后的文件夹）
+3. 点「加载已解压的扩展程序」，选择 `release/subjump-0.3.0-chrome`（压缩包解压完后的文件夹）
 
 ### 基本操作
 
-1. 打开一个带字幕的 YouTube 或 B 站视频
+1. 打开一个带字幕的 YouTube 视频
 2. 右侧会出现字幕栏；用「上一句 / 重播 / 下一句」控制播放
 3. Z / X / C 切换倍速；句末自动暂停、单句循环可在侧栏开关
 4. 鼠标悬停字幕里的英文单词可以查词；设置页可改翻译引擎、字幕样式、快捷键和查词行为
@@ -115,16 +115,16 @@ npm run smoke       # Playwright 加载扩展（默认 Edge）
 ## 项目结构与作用
 
 ```
-packages/core/         纯 TS：cue 索引、自动暂停、WBI、解析器、翻译队列/缓存
+packages/core/         纯 TS：cue 索引、自动暂停、解析器、翻译队列/缓存
 packages/contract/     glide.import/v1、glide.asset/v1、glide.bridge/v1（zod）
 extension/
   wxt.config.ts        扩展清单、固定 ID、权限
   public/icon/         16/32/48/96/128 图标
   public/dict/         构建时从 SubDict 同步的词库（不进 Git）
   src/
-    entrypoints/       background、youtube/bilibili（MAIN + isolated）、popup、options、library
+    entrypoints/       background、youtube（MAIN + isolated）、popup、options、library
     content/           控制器、快捷键
-    providers/         YouTube / Bilibili 字幕 provider
+    providers/         YouTube 字幕 provider
     player/            DOM 播放器适配器
     translate/         翻译引擎与 background 代发协议
     media/             视频离线下载

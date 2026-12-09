@@ -80,7 +80,15 @@ function openOfflineDb(): Promise<IDBDatabase> {
       db.onclose = () => {
         dbPromise = null;
       };
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
       resolve(db);
+    };
+    request.onblocked = () => {
+      dbPromise = null;
+      reject(new Error('离线存储数据库被其他标签页占用，请关闭后重试'));
     };
     request.onerror = () => {
       dbPromise = null;
@@ -252,8 +260,11 @@ export async function getOfflineVideo(id: string): Promise<OfflineVideoRecord | 
 }
 
 export async function hasOfflineVideo(id: string): Promise<boolean> {
-  const record = await getOfflineVideo(id);
-  return record !== null;
+  const db = await openOfflineDb();
+  const tx = db.transaction(VIDEOS_STORE, 'readonly');
+  const count = await reqToPromise(tx.objectStore(VIDEOS_STORE).count(id));
+  await txDone(tx);
+  return count > 0;
 }
 
 export async function loadOfflineVideoMedia(id: string): Promise<{
@@ -349,38 +360,43 @@ export async function saveLocalMediaToOffline(params: {
 
   const totalBytes = params.videoFile.size;
   let videoChunks = 0;
-  for (let offset = 0; offset < totalBytes; offset += CHUNK_SIZE) {
-    const end = Math.min(offset + CHUNK_SIZE, totalBytes);
-    const data = await params.videoFile.slice(offset, end).arrayBuffer();
-    await saveOfflineChunk({
-      key: `${params.id}:video:${videoChunks}`,
-      videoId: params.id,
-      kind: 'video',
-      index: videoChunks,
-      data,
-    });
-    videoChunks += 1;
-    params.onProgress?.(end, totalBytes);
-  }
+  try {
+    for (let offset = 0; offset < totalBytes; offset += CHUNK_SIZE) {
+      const end = Math.min(offset + CHUNK_SIZE, totalBytes);
+      const data = await params.videoFile.slice(offset, end).arrayBuffer();
+      await saveOfflineChunk({
+        key: `${params.id}:video:${videoChunks}`,
+        videoId: params.id,
+        kind: 'video',
+        index: videoChunks,
+        data,
+      });
+      videoChunks += 1;
+      params.onProgress?.(end, totalBytes);
+    }
 
-  const now = Date.now();
-  const record: OfflineVideoRecord = {
-    id: params.id,
-    site: 'local',
-    videoId: params.id,
-    url: '',
-    title: params.title,
-    duration: params.duration,
-    cues: params.cues,
-    mediaType: 'muxed',
-    videoMime: params.videoFile.type || 'video/mp4',
-    videoBytes: totalBytes,
-    videoChunks,
-    totalBytes,
-    ...(params.thumbDataUrl ? { thumbDataUrl: params.thumbDataUrl } : {}),
-    createdAt: now,
-    updatedAt: now,
-  };
-  await commitOfflineVideo(record);
-  return record;
+    const now = Date.now();
+    const record: OfflineVideoRecord = {
+      id: params.id,
+      site: 'local',
+      videoId: params.id,
+      url: '',
+      title: params.title,
+      duration: params.duration,
+      cues: params.cues,
+      mediaType: 'muxed',
+      videoMime: params.videoFile.type || 'video/mp4',
+      videoBytes: totalBytes,
+      videoChunks,
+      totalBytes,
+      ...(params.thumbDataUrl ? { thumbDataUrl: params.thumbDataUrl } : {}),
+      createdAt: now,
+      updatedAt: now,
+    };
+    await commitOfflineVideo(record);
+    return record;
+  } catch (error) {
+    await deleteVideoChunks(params.id).catch(() => {});
+    throw error;
+  }
 }

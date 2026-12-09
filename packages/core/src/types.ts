@@ -1,4 +1,4 @@
-export type Site = 'youtube' | 'bilibili';
+export type Site = 'youtube';
 
 export type CueStatus = 'idle' | 'loading' | 'error';
 
@@ -33,7 +33,6 @@ export interface Track {
 export interface VideoContext {
   site: Site;
   videoId: string;
-  cid?: string;
   url: string;
 }
 

@@ -1,10 +1,10 @@
 {
   "name": "subjump",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
   "license": "MIT",
   "type": "module",
-  "description": "SubJump — YouTube / B 站逐句跳转、双语字幕与整句原声学习包",
+  "description": "SubJump — YouTube 逐句跳转、双语字幕与离线学习库",
   "workspaces": [
     "packages/*",
     "extension"

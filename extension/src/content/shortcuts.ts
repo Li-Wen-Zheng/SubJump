@@ -18,7 +18,6 @@ function isEditableTarget(target: EventTarget | null, path: EventTarget[]): bool
 export interface BindShortcutOptions {
   getMap: () => ShortcutMap;
   handlers: ShortcutHandlers;
-  site: 'youtube' | 'bilibili';
 }
 
 /**

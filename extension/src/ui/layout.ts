@@ -1,4 +1,3 @@
-import type { Site } from '@subjump/core';
 import type { Store, SubjumpUiState } from './state';
 
 export interface UiHosts {
@@ -9,10 +8,7 @@ export interface UiHosts {
 
 const NATIVE_CAPTION_CSS = `
 #movie_player .ytp-caption-window-container,
-#movie_player .caption-window,
-.bpx-player-subtitle-panel,
-.bpx-player-subtitle-wrap,
-.bilibili-player-video-subtitle {
+#movie_player .caption-window {
   display: none !important;
 }
 `;
@@ -23,25 +19,55 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+interface LayoutSnapshot {
+  phase: SubjumpUiState['phase'];
+  overlayVisible: boolean;
+  hasCues: boolean;
+  sidebarVisible: boolean;
+  sidebarWidth: number;
+  fullscreen: boolean;
+}
+
+function layoutSnapshotOf(state: SubjumpUiState): LayoutSnapshot {
+  return {
+    phase: state.phase,
+    overlayVisible: state.overlayVisible,
+    hasCues: state.cueCount > 0,
+    sidebarVisible: state.sidebarVisible,
+    sidebarWidth: state.sidebarWidth,
+    fullscreen: state.fullscreen,
+  };
+}
+
+function sameLayoutSnapshot(a: LayoutSnapshot | null, b: LayoutSnapshot): boolean {
+  return (
+    a !== null &&
+    a.phase === b.phase &&
+    a.overlayVisible === b.overlayVisible &&
+    a.hasCues === b.hasCues &&
+    a.sidebarVisible === b.sidebarVisible &&
+    a.sidebarWidth === b.sidebarWidth &&
+    a.fullscreen === b.fullscreen
+  );
+}
+
 /**
- * 把字幕层挂进播放器、把侧栏挂进页面右栏。
- * - YouTube：#secondary-inner
- * - B 站：.right-container-inner
- * - 右栏不可用时回退为右侧浮层；全屏时切换为抽屉。
+ * 把字幕层挂进播放器、把侧栏挂进页面右栏（YouTube `#secondary-inner`）。
+ * 右栏不可用时回退为右侧浮层；全屏时切换为抽屉。
  */
 export class SubjumpUiLayout {
   private timer: number | null = null;
   private raf = 0;
   private unsubscribe: (() => void) | null = null;
   private pageStyle: HTMLStyleElement | null = null;
+  private playerResizeObserver: ResizeObserver | null = null;
+  private observedPlayer: HTMLElement | null = null;
+  private lastSnapshot: LayoutSnapshot | null = null;
+  private lastDockedKey = '';
   private started = false;
   private hiddenCaptions = new Map<HTMLElement, { value: string; priority: string }>();
-  private bilibiliTarget: HTMLElement | null = null;
-  private bilibiliEmbedAt = 0;
-  private sidebarWasAttached = false;
 
   constructor(
-    private readonly site: Site,
     private readonly store: Store<SubjumpUiState>,
     private readonly hosts: UiHosts,
   ) {}
@@ -50,11 +76,22 @@ export class SubjumpUiLayout {
     if (this.started) return;
     this.started = true;
     this.ensurePageStyle();
-    this.unsubscribe = this.store.subscribe(() => this.scheduleUpdate());
+    this.lastSnapshot = layoutSnapshotOf(this.store.getState());
+    // 仅在布局相关字段变化时调度更新，避免每秒多次逐词高亮触发整页强制回流
+    this.unsubscribe = this.store.subscribe((state) => {
+      const next = layoutSnapshotOf(state);
+      if (sameLayoutSnapshot(this.lastSnapshot, next)) return;
+      this.lastSnapshot = next;
+      this.scheduleUpdate();
+    });
     window.addEventListener('resize', this.scheduleUpdate, { passive: true });
     window.addEventListener('scroll', this.scheduleUpdate, { passive: true });
     document.addEventListener('fullscreenchange', this.scheduleUpdate);
-    this.timer = window.setInterval(this.update, 900);
+    document.addEventListener('webkitfullscreenchange', this.scheduleUpdate);
+    if (typeof ResizeObserver === 'function') {
+      this.playerResizeObserver = new ResizeObserver(this.scheduleUpdate);
+    }
+    this.timer = window.setInterval(this.update, 1200);
     this.scheduleUpdate();
   }
 
@@ -67,9 +104,15 @@ export class SubjumpUiLayout {
     this.raf = 0;
     this.unsubscribe?.();
     this.unsubscribe = null;
+    this.playerResizeObserver?.disconnect();
+    this.playerResizeObserver = null;
+    this.observedPlayer = null;
+    this.lastSnapshot = null;
+    this.lastDockedKey = '';
     window.removeEventListener('resize', this.scheduleUpdate);
     window.removeEventListener('scroll', this.scheduleUpdate);
     document.removeEventListener('fullscreenchange', this.scheduleUpdate);
+    document.removeEventListener('webkitfullscreenchange', this.scheduleUpdate);
     for (const [element, original] of this.hiddenCaptions) {
       if (original.value) element.style.setProperty('display', original.value, original.priority);
       else element.style.removeProperty('display');
@@ -90,17 +133,24 @@ export class SubjumpUiLayout {
   private update = (): void => {
     if (!this.started) return;
     const state = this.store.getState();
+    const player = this.playerContainer();
+    if (this.playerResizeObserver && player !== this.observedPlayer) {
+      this.playerResizeObserver.disconnect();
+      this.observedPlayer = player;
+      if (player) this.playerResizeObserver.observe(player);
+    }
+
     this.syncNativeCaptions(state);
-    this.syncOverlay();
-    const nativeFullscreen = document.fullscreenElement;
-    const webFullscreen = document.querySelector('[data-screen="full"]') !== null;
-    if (nativeFullscreen || webFullscreen) {
-      const host = nativeFullscreen ?? document.documentElement;
-      this.syncGlobalHost(host);
-      this.syncSidebarFullscreen(state, host);
+    this.syncOverlay(player);
+    const webkitFs = (document as unknown as { webkitFullscreenElement?: Element | null })
+      .webkitFullscreenElement;
+    const nativeFullscreen = document.fullscreenElement ?? webkitFs ?? null;
+    if (nativeFullscreen) {
+      this.syncGlobalHost(nativeFullscreen);
+      this.syncSidebarFullscreen(state, nativeFullscreen);
     } else {
       this.syncGlobalHost(document.documentElement);
-      this.syncSidebarDocked(state);
+      this.syncSidebarDocked(state, player);
     }
   };
 
@@ -118,28 +168,23 @@ export class SubjumpUiLayout {
     const shouldHide = state.phase === 'ready' && state.overlayVisible && state.cueCount > 0;
     if (this.pageStyle) this.pageStyle.disabled = !shouldHide;
 
-    // 页面 CSP 可能拦截 <style>，同时直接用内联样式兜底。
-    const selectors =
-      this.site === 'youtube'
-        ? [
-            '#movie_player .ytp-caption-window-container',
-            '#movie_player .caption-window',
-          ]
-        : [
-            '.bpx-player-subtitle-wrap',
-            '.bpx-player-subtitle-panel',
-            '.bili-subtitle-x-subtitle-panel',
-          ];
-
-    const found = new Set<HTMLElement>();
-    for (const selector of selectors) {
-      for (const element of document.querySelectorAll<HTMLElement>(selector)) {
-        found.add(element);
+    if (!shouldHide) {
+      if (this.hiddenCaptions.size === 0) return;
+      for (const [element, original] of this.hiddenCaptions) {
+        if (original.value) element.style.setProperty('display', original.value, original.priority);
+        else element.style.removeProperty('display');
       }
+      this.hiddenCaptions.clear();
+      return;
     }
 
-    if (shouldHide) {
-      for (const element of found) {
+    // 页面 CSP 可能拦截 <style>，同时直接用内联样式兜底。
+    const selectors = [
+      '#movie_player .ytp-caption-window-container',
+      '#movie_player .caption-window',
+    ];
+    for (const selector of selectors) {
+      for (const element of document.querySelectorAll<HTMLElement>(selector)) {
         if (this.hiddenCaptions.has(element)) continue;
         this.hiddenCaptions.set(element, {
           value: element.style.getPropertyValue('display'),
@@ -147,31 +192,19 @@ export class SubjumpUiLayout {
         });
         element.style.setProperty('display', 'none', 'important');
       }
-      return;
     }
-
-    for (const [element, original] of this.hiddenCaptions) {
-      if (original.value) element.style.setProperty('display', original.value, original.priority);
-      else element.style.removeProperty('display');
-    }
-    this.hiddenCaptions.clear();
   }
 
   private playerContainer(): HTMLElement | null {
-    if (this.site === 'youtube') {
-      return document.querySelector<HTMLElement>('#movie_player');
-    }
-    return (
-      document.querySelector<HTMLElement>('.bpx-player-container') ??
-      document.querySelector<HTMLElement>('#bilibili-player')
-    );
+    return document.getElementById('movie_player');
   }
 
-  private syncOverlay(): void {
-    const player = this.playerContainer();
+  private syncOverlay(player: HTMLElement | null): void {
     if (!player) return;
     const host = this.hosts.overlay;
-    if (host.parentElement !== player) player.appendChild(host);
+    const needsMount = host.parentElement !== player;
+    if (needsMount) player.appendChild(host);
+    if (!needsMount && host.dataset.mode === 'embedded' && host.style.display === 'block') return;
     host.dataset.mode = 'embedded';
     host.style.position = 'absolute';
     host.style.inset = '0';
@@ -183,10 +216,7 @@ export class SubjumpUiLayout {
   }
 
   private sidebarTarget(): HTMLElement | null {
-    const selectors =
-      this.site === 'youtube'
-        ? ['#secondary-inner', '#secondary']
-        : ['.right-container-inner', '.right-container'];
+    const selectors = ['#secondary-inner', '#secondary'];
     for (const selector of selectors) {
       const element = document.querySelector<HTMLElement>(selector);
       if (!element) continue;
@@ -201,6 +231,11 @@ export class SubjumpUiLayout {
     if (host.parentElement !== document.documentElement) {
       document.documentElement.appendChild(host);
     }
+    const display = state.sidebarVisible ? 'block' : 'none';
+    const key = `floating:${host.dataset.resizing === '1' ? 'r' : state.sidebarWidth}:${display}`;
+    if (this.lastDockedKey === key && host.dataset.mode === 'floating') return;
+    this.lastDockedKey = key;
+
     host.dataset.mode = 'floating';
     host.style.position = 'fixed';
     host.style.top = `${FLOATING_TOP}px`;
@@ -215,45 +250,21 @@ export class SubjumpUiLayout {
     }
     host.style.pointerEvents = 'auto';
     host.style.zIndex = '2147483000';
-    host.style.display = state.sidebarVisible ? 'block' : 'none';
+    host.style.display = display;
   }
 
-  private syncSidebarDocked(state: SubjumpUiState): void {
+  private syncSidebarDocked(state: SubjumpUiState, player: HTMLElement | null): void {
     const host = this.hosts.sidebar;
     const target = this.sidebarTarget();
-    const player = this.playerContainer();
 
     if (!target) {
-      this.bilibiliTarget = null;
-      this.sidebarWasAttached = false;
       this.applySidebarFloating(state);
       return;
-    }
-
-    if (this.site === 'bilibili') {
-      // B 站右栏由 Vue 管理，过早插入外部节点会破坏其首屏渲染。
-      if (this.bilibiliTarget !== target) {
-        this.bilibiliTarget = target;
-        this.bilibiliEmbedAt = Date.now() + 1800;
-        this.sidebarWasAttached = false;
-      }
-      const attached = host.parentElement === target;
-      if (this.sidebarWasAttached && !attached) {
-        // 页面重渲染把节点移除了：等待一帧周期再插回去
-        this.bilibiliEmbedAt = Date.now() + 1500;
-      }
-      this.sidebarWasAttached = attached;
-      if (!attached && Date.now() < this.bilibiliEmbedAt) {
-        // 首屏/重渲染期间先隐藏，等右栏稳定后再嵌入，避免闪烁与破坏 Vue 渲染
-        host.style.display = 'none';
-        return;
-      }
     }
 
     if (host.parentElement !== target) {
       target.insertBefore(host, target.firstChild);
     }
-    this.sidebarWasAttached = true;
 
     const playerRect = player?.getBoundingClientRect();
     const targetRect = target.getBoundingClientRect();
@@ -267,6 +278,11 @@ export class SubjumpUiLayout {
       ? clamp(Math.round(playerRect.top - targetRect.top), 0, 220)
       : 0;
 
+    const display = state.sidebarVisible ? 'block' : 'none';
+    const key = `embedded:${height}:${offset}:${display}`;
+    if (this.lastDockedKey === key && host.dataset.mode === 'embedded') return;
+    this.lastDockedKey = key;
+
     host.dataset.mode = 'embedded';
     host.style.position = 'relative';
     host.style.top = 'auto';
@@ -279,13 +295,17 @@ export class SubjumpUiLayout {
     host.style.marginBottom = '16px';
     host.style.pointerEvents = 'auto';
     host.style.zIndex = '1';
-    host.style.display = state.sidebarVisible ? 'block' : 'none';
+    host.style.display = display;
   }
 
   private syncSidebarFullscreen(state: SubjumpUiState, fullscreen: Element): void {
     const host = this.hosts.sidebar;
-    this.sidebarWasAttached = false;
     if (host.parentElement !== fullscreen) fullscreen.appendChild(host);
+    const display = state.sidebarVisible ? 'block' : 'none';
+    const key = `fullscreen:${display}`;
+    if (this.lastDockedKey === key && host.dataset.mode === 'fullscreen') return;
+    this.lastDockedKey = key;
+
     host.dataset.mode = 'fullscreen';
     host.style.position = 'fixed';
     host.style.inset = '0';
@@ -295,7 +315,7 @@ export class SubjumpUiLayout {
     host.style.marginBottom = '0';
     host.style.pointerEvents = 'none';
     host.style.zIndex = '2147483000';
-    host.style.display = state.sidebarVisible ? 'block' : 'none';
+    host.style.display = display;
   }
 
   private syncGlobalHost(target: Element): void {

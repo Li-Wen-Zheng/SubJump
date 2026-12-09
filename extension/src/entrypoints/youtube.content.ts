@@ -15,7 +15,7 @@ export default defineContentScript({
       player: new DomPlayerAdapter('youtube'),
       rpc,
     });
-    const ui = mountSubjumpUi(controller.store, controller.actions, 'youtube');
+    const ui = mountSubjumpUi(controller.store, controller.actions);
     ctx.onInvalidated(() => {
       controller.dispose();
       ui.unmount();

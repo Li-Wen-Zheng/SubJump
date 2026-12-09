@@ -404,13 +404,16 @@ export function normalizeCues(cues: ReadonlyArray<Cue>): Cue[] {
     const text = cleanCueText(cue.text);
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start || !text) continue;
     const words = normalizeWords(cue.words, start, end);
-    const next: Cue = { ...cue, id: `c${cleaned.length}`, start, end, text };
+    const next: Cue = { ...cue, id: '', start, end, text };
     if (words) next.words = words;
     else delete next.words;
     cleaned.push(next);
   }
   cleaned.sort((a, b) => a.start - b.start || a.end - b.end);
-  return cleaned.map((cue, index) => ({ ...cue, id: `c${index}` }));
+  for (let i = 0; i < cleaned.length; i += 1) {
+    cleaned[i]!.id = `c${i}`;
+  }
+  return cleaned;
 }
 
 const WORD_BOUNDARY_RE = /[\s.,!?;:'"()[\]{}<>—–-]/;

@@ -1,5 +1,10 @@
 import type { Cue, DownloadQuality, Site, Track } from '@subjump/core';
-import type { OverlayBgMode, ShortcutMap, WordHighlightStyle } from '@/storage/settings';
+import type {
+  OverlayBgMode,
+  ShortcutMap,
+  SidebarScrollEffect,
+  WordHighlightStyle,
+} from '@/storage/settings';
 
 export type Phase = 'idle' | 'ad' | 'captions-off' | 'loading' | 'ready' | 'error';
 
@@ -10,7 +15,7 @@ export interface SubjumpUiState {
   videoUrl: string;
   cueCount: number;
   cues: readonly Cue[];
-  hasWordTimestamps: boolean;
+  translationRevision: number;
   currentIndex: number;
   activeWordIndex: number;
   passedWordCount: number;
@@ -22,6 +27,7 @@ export interface SubjumpUiState {
   overlayVisible: boolean;
   sidebarVisible: boolean;
   sidebarFontSize: number;
+  sidebarScrollEffect: SidebarScrollEffect;
   overlayFontSize: number;
   overlayBgMode: OverlayBgMode;
   overlayBgOpacity: number;
@@ -46,6 +52,7 @@ export interface SubjumpUiState {
   hoverDictEnabled: boolean;
   hoverDictAutoPause: boolean;
   hoverDictAutoPlay: boolean;
+  phraseUnderlineEnabled: boolean;
   theme: 'auto' | 'dark' | 'light';
   shortcuts: ShortcutMap;
   notice: string | null;
@@ -58,6 +65,7 @@ export function createInitialState(
     | 'site'
     | 'sidebarWidth'
     | 'sidebarFontSize'
+    | 'sidebarScrollEffect'
     | 'overlayVisible'
     | 'sidebarVisible'
     | 'overlayFontSize'
@@ -76,6 +84,7 @@ export function createInitialState(
     | 'hoverDictEnabled'
     | 'hoverDictAutoPause'
     | 'hoverDictAutoPlay'
+    | 'phraseUnderlineEnabled'
     | 'downloadQuality'
     | 'theme'
     | 'shortcuts'
@@ -88,7 +97,7 @@ export function createInitialState(
     videoUrl: location.href,
     cueCount: 0,
     cues: [],
-    hasWordTimestamps: false,
+    translationRevision: 0,
     currentIndex: -1,
     activeWordIndex: -1,
     passedWordCount: 0,
@@ -100,6 +109,7 @@ export function createInitialState(
     overlayVisible: overrides.overlayVisible,
     sidebarVisible: overrides.sidebarVisible,
     sidebarFontSize: overrides.sidebarFontSize,
+    sidebarScrollEffect: overrides.sidebarScrollEffect,
     overlayFontSize: overrides.overlayFontSize,
     overlayBgMode: overrides.overlayBgMode,
     overlayBgOpacity: overrides.overlayBgOpacity,
@@ -124,6 +134,7 @@ export function createInitialState(
     hoverDictEnabled: overrides.hoverDictEnabled,
     hoverDictAutoPause: overrides.hoverDictAutoPause,
     hoverDictAutoPlay: overrides.hoverDictAutoPlay,
+    phraseUnderlineEnabled: overrides.phraseUnderlineEnabled,
     theme: overrides.theme,
     shortcuts: overrides.shortcuts,
     notice: null,

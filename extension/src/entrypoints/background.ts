@@ -6,10 +6,9 @@ import {
   type OfflinePortClientMessage,
   type OfflinePortServerMessage,
   type OfflinePortStartMeta,
-  type PageYouTubeStreams,
-  type StreamCandidate,
   type TranslateMessage,
 } from '@/shared/protocol';
+import { downloadSabrToIdb } from '@/media/sabr-downloader';
 import {
   base64ToArrayBuffer,
   commitOfflineVideo,
@@ -22,7 +21,7 @@ import {
 } from '@/storage/offline-videos';
 import { loadSettings, saveSettings } from '@/storage/settings';
 import { EngineError, engineOrigin, translateWithEngine } from '@/translate/engines';
-import { lookupDictWord, speakWithExtensionTts, stopExtensionTts } from '@/dict/service';
+import { getDictPhrases, lookupDictWord, speakWithExtensionTts, stopExtensionTts } from '@/dict/service';
 
 const SW_CHUNK_BYTES = 512 * 1024;
 const HTTP_RANGE_BYTES = 1024 * 1024;
@@ -70,172 +69,22 @@ async function openLibraryTab(videoId?: string): Promise<void> {
   await browser.tabs.create({ url });
 }
 
-interface InnertubeFormatRaw {
-  url?: unknown;
-  mimeType?: unknown;
-  itag?: unknown;
-  width?: unknown;
-  height?: unknown;
-  contentLength?: unknown;
-}
-
-function parseInnertubeCandidate(
-  raw: InnertubeFormatRaw,
-  sourceClient: string,
-): StreamCandidate | null {
-  if (typeof raw.url !== 'string' || !raw.url) return null;
-  const mime = typeof raw.mimeType === 'string' ? raw.mimeType.split(';')[0]!.trim() : 'video/mp4';
-  const itag = typeof raw.itag === 'number' ? raw.itag : undefined;
-  const width = typeof raw.width === 'number' ? raw.width : undefined;
-  const height = typeof raw.height === 'number' ? raw.height : undefined;
-  const contentLength =
-    typeof raw.contentLength === 'string' || typeof raw.contentLength === 'number'
-      ? Number(raw.contentLength)
-      : undefined;
-  return {
-    url: raw.url,
-    mime,
-    sourceClient,
-    ...(itag ? { itag } : {}),
-    ...(width ? { width } : {}),
-    ...(height ? { height } : {}),
-    ...(contentLength && Number.isFinite(contentLength) && contentLength > 0 ? { contentLength } : {}),
-  };
-}
-
-// YouTube 当前的状态：
-// - tv 客户端需要 Cookie（否则所有格式都会被 DRM 保护），因此请求必须带 credentials
-// - visionos 自 2026.09 起媒体请求开始 403
-// - mweb 需要 GVS PO Token（由页面播放请求中的 pot 参数提供）
-// 因此按「tv → web_embedded → ios_producer → mweb → visionos」顺序合并可用流。
-const INNERTUBE_CLIENTS = [
-  {
-    clientId: 7,
-    client: {
-      clientName: 'TVHTML5',
-      clientVersion: '5.20260707',
-      deviceMake: 'Samsung',
-      deviceModel: 'UKS9800',
-      osName: 'Tizen',
-      osVersion: '2.4.0',
-      userAgent:
-        'Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1',
-      hl: 'en',
-      gl: 'US',
-    },
-  },
-  {
-    clientId: 56,
-    client: {
-      clientName: 'WEB_EMBEDDED_PLAYER',
-      clientVersion: '2.20260708.00.00',
-      userAgent:
-        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.5 Safari/605.1.15,gzip(gfe)',
-      hl: 'en',
-      gl: 'US',
-    },
-  },
-  {
-    clientId: 92,
-    client: {
-      clientName: 'IOS_PRODUCER',
-      clientVersion: '0.147.945',
-      deviceMake: 'Apple',
-      deviceModel: 'iPhone16,2',
-      osName: 'iPhone',
-      osVersion: '18.3.2.22D82',
-      userAgent: 'com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
-      hl: 'en',
-      gl: 'US',
-    },
-  },
-  {
-    clientId: 2,
-    client: {
-      clientName: 'MWEB',
-      clientVersion: '2.20260708.05.00',
-      userAgent:
-        'Mozilla/5.0 (iPad; CPU OS 16_7_10 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1,gzip(gfe)',
-      hl: 'en',
-      gl: 'US',
-    },
-  },
-  {
-    clientId: 101,
-    client: {
-      clientName: 'VISIONOS',
-      clientVersion: '1.02',
-      deviceMake: 'Apple',
-      deviceModel: 'RealityDevice17,1',
-      osName: 'visionOS',
-      osVersion: '26.5.23O471',
-      userAgent:
-        'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15',
-      hl: 'en',
-      gl: 'US',
-    },
-  },
-];
-
-async function fetchYouTubeInnertubeStreams(
-  videoId: string,
-  visitorData?: string,
-): Promise<PageYouTubeStreams> {
-  const muxed: StreamCandidate[] = [];
-  const adaptiveVideo: StreamCandidate[] = [];
-  const adaptiveAudio: StreamCandidate[] = [];
-
-  for (const client of INNERTUBE_CLIENTS) {
-    try {
-      const response = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
-        method: 'POST',
-        credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-YouTube-Client-Name': String(client.clientId),
-          'X-YouTube-Client-Version': client.client.clientVersion,
-          ...(visitorData ? { 'X-Goog-Visitor-Id': visitorData } : {}),
-        },
-        body: JSON.stringify({
-          videoId,
-          context: { client: client.client },
-          contentCheckOk: true,
-          racyCheckOk: true,
-        }),
-      });
-      if (!response.ok) continue;
-      const json = (await response.json()) as {
-        streamingData?: {
-          formats?: InnertubeFormatRaw[];
-          adaptiveFormats?: InnertubeFormatRaw[];
-        };
-      };
-      const sourceClient = client.client.clientName;
-      for (const fmt of json.streamingData?.formats ?? []) {
-        const c = parseInnertubeCandidate(fmt, sourceClient);
-        if (c && !muxed.some((m) => m.itag === c.itag && m.sourceClient === sourceClient)) {
-          muxed.push(c);
-        }
-      }
-      for (const fmt of json.streamingData?.adaptiveFormats ?? []) {
-        const c = parseInnertubeCandidate(fmt, sourceClient);
-        if (!c) continue;
-        if (c.mime.startsWith('audio/')) {
-          if (!adaptiveAudio.some((a) => a.itag === c.itag && a.sourceClient === sourceClient)) {
-            adaptiveAudio.push(c);
-          }
-        } else if (c.mime.startsWith('video/')) {
-          if (!adaptiveVideo.some((v) => v.itag === c.itag && v.sourceClient === sourceClient)) {
-            adaptiveVideo.push(c);
-          }
-        }
-      }
-    } catch {
-      // try next client
+function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException('已取消', 'AbortError'));
+      return;
     }
-  }
-
-  return { videoId, muxed, adaptiveVideo, adaptiveAudio };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(new DOMException('已取消', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 async function writeStreamDirectToIdb(params: {
@@ -248,36 +97,47 @@ async function writeStreamDirectToIdb(params: {
   onBytes: (delta: number, knownTotal?: number) => void;
 }): Promise<{ bytes: number; chunks: number }> {
   const { videoId, kind, url, contentLength, useQueryRange, signal, onBytes } = params;
-  let pending = new Uint8Array(0);
+  const stage = new Uint8Array(SW_CHUNK_BYTES);
+  let filled = 0;
   let chunks = 0;
   let bytes = 0;
 
-  const flushChunk = async (force: boolean): Promise<void> => {
-    while (pending.byteLength >= SW_CHUNK_BYTES || (force && pending.byteLength > 0)) {
-      if (signal.aborted) throw new DOMException('已取消', 'AbortError');
-      const size = Math.min(SW_CHUNK_BYTES, pending.byteLength);
-      const slice = pending.slice(0, size);
-      pending = pending.slice(size);
-      await saveOfflineChunk({
-        key: `${videoId}:${kind}:${chunks}`,
-        videoId,
-        kind,
-        index: chunks,
-        data: slice.buffer,
-      });
-      chunks += 1;
-    }
+  const commitChunk = async (data: ArrayBuffer): Promise<void> => {
+    if (signal.aborted) throw new DOMException('已取消', 'AbortError');
+    await saveOfflineChunk({
+      key: `${videoId}:${kind}:${chunks}`,
+      videoId,
+      kind,
+      index: chunks,
+      data,
+    });
+    chunks += 1;
   };
 
   const pushBytes = async (chunk: Uint8Array, knownTotal?: number): Promise<void> => {
     if (chunk.byteLength === 0) return;
     bytes += chunk.byteLength;
     onBytes(chunk.byteLength, knownTotal);
-    const merged = new Uint8Array(pending.byteLength + chunk.byteLength);
-    merged.set(pending, 0);
-    merged.set(chunk, pending.byteLength);
-    pending = merged;
-    await flushChunk(false);
+
+    let offset = 0;
+    while (offset < chunk.byteLength) {
+      const take = Math.min(SW_CHUNK_BYTES - filled, chunk.byteLength - offset);
+      stage.set(chunk.subarray(offset, offset + take), filled);
+      filled += take;
+      offset += take;
+      if (filled === SW_CHUNK_BYTES) {
+        const copy = stage.slice(0, SW_CHUNK_BYTES);
+        filled = 0;
+        await commitChunk(copy.buffer);
+      }
+    }
+  };
+
+  const flushRemainder = async (): Promise<void> => {
+    if (filled === 0) return;
+    const copy = stage.slice(0, filled);
+    filled = 0;
+    await commitChunk(copy.buffer);
   };
 
   if (useQueryRange && contentLength && contentLength > 0) {
@@ -297,7 +157,7 @@ async function writeStreamDirectToIdb(params: {
         } catch (err) {
           if ((err as Error).name === 'AbortError') throw err;
         }
-        await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+        await abortableSleep(350 * (attempt + 1), signal);
       }
       if (!res || !res.ok) {
         throw new Error(`流分片请求失败（HTTP ${res?.status ?? 'network'}）`);
@@ -311,7 +171,7 @@ async function writeStreamDirectToIdb(params: {
       offset += buf.byteLength;
       await pushBytes(buf, contentLength);
     }
-    await flushChunk(true);
+    await flushRemainder();
     return { bytes, chunks };
   }
 
@@ -329,20 +189,24 @@ async function writeStreamDirectToIdb(params: {
   if (!res.body) {
     const buf = new Uint8Array(await res.arrayBuffer());
     await pushBytes(buf, knownTotal ?? buf.byteLength);
-    await flushChunk(true);
+    await flushRemainder();
     return { bytes, chunks };
   }
 
   const reader = res.body.getReader();
-  while (true) {
-    if (signal.aborted) throw new DOMException('已取消', 'AbortError');
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value && value.byteLength > 0) {
-      await pushBytes(value, knownTotal);
+  try {
+    while (true) {
+      if (signal.aborted) throw new DOMException('已取消', 'AbortError');
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        await pushBytes(value, knownTotal);
+      }
     }
+  } finally {
+    reader.releaseLock();
   }
-  await flushChunk(true);
+  await flushRemainder();
   return { bytes, chunks };
 }
 
@@ -404,8 +268,11 @@ function attachOfflineDownloadPort(port: ReturnType<typeof browser.runtime.conne
     if (msg.type === 'abort') {
       aborted = true;
       fetchAbort?.abort();
-      if (meta) void deleteVideoChunks(meta.id).catch(() => {});
-      post({ type: 'aborted' });
+      const targetId = meta?.id;
+      chain = chain.finally(async () => {
+        if (targetId && !finished) await deleteVideoChunks(targetId).catch(() => {});
+        post({ type: 'aborted' });
+      });
       return;
     }
 
@@ -476,7 +343,71 @@ function attachOfflineDownloadPort(port: ReturnType<typeof browser.runtime.conne
             ...(audioStats ? { audioBytes: audioStats.bytes, audioChunks: audioStats.chunks } : {}),
           });
           finished = true;
-          post({ type: 'done', id: meta.id, totalBytes });
+          post({
+            type: 'done',
+            id: meta.id,
+            totalBytes,
+            ...(meta.videoHeight ? { videoHeight: meta.videoHeight } : {}),
+          });
+        } else if (msg.type === 'fetch-and-save-sabr') {
+          meta = msg.meta;
+          await deleteVideoChunks(meta.id);
+          const controller = new AbortController();
+          fetchAbort = controller;
+
+          let loadedBytes = 0;
+          let estimatedTotal = 0;
+          let lastProgressAt = 0;
+          const onBytes = (delta: number, streamKnownTotal?: number): void => {
+            loadedBytes += delta;
+            if (estimatedTotal === 0 && streamKnownTotal && streamKnownTotal > 0) {
+              estimatedTotal = streamKnownTotal;
+            }
+            const now = Date.now();
+            if (now - lastProgressAt < 180) return;
+            lastProgressAt = now;
+            const total = Math.max(estimatedTotal, loadedBytes);
+            const progress = total > 0 ? Math.min(0.98, loadedBytes / total) : 0.25;
+            post({
+              type: 'progress',
+              progress,
+              loadedBytes,
+              totalBytes: total,
+              statusText:
+                total > 0
+                  ? `下载中 ${Math.round(progress * 100)}% (${formatBytes(loadedBytes)})`
+                  : `已下载 ${formatBytes(loadedBytes)}`,
+            });
+          };
+
+          const sabrStats = await downloadSabrToIdb({
+            recordId: meta.id,
+            plan: msg.plan,
+            signal: controller.signal,
+            saveChunk: saveOfflineChunk,
+            onBytes,
+          });
+
+          const resolvedMeta: OfflinePortStartMeta = {
+            ...meta,
+            mediaType: 'dash',
+            videoMime: sabrStats.videoMime,
+            audioMime: sabrStats.audioMime,
+            ...(sabrStats.videoHeight ? { videoHeight: sabrStats.videoHeight } : {}),
+          };
+          const totalBytes = await saveMetadata(resolvedMeta, {
+            videoBytes: sabrStats.videoBytes,
+            videoChunks: sabrStats.videoChunks,
+            audioBytes: sabrStats.audioBytes,
+            audioChunks: sabrStats.audioChunks,
+          });
+          finished = true;
+          post({
+            type: 'done',
+            id: resolvedMeta.id,
+            totalBytes,
+            ...(sabrStats.videoHeight ? { videoHeight: sabrStats.videoHeight } : {}),
+          });
         } else if (msg.type === 'chunk') {
           if (!meta) throw new Error('下载会话未初始化');
           const key = `${meta.id}:${msg.kind}:${msg.index}`;
@@ -508,7 +439,9 @@ function attachOfflineDownloadPort(port: ReturnType<typeof browser.runtime.conne
     if (!finished && meta && !aborted) {
       const targetId = meta.id;
       aborted = true;
-      void deleteVideoChunks(targetId).catch(() => {});
+      chain = chain.finally(async () => {
+        if (!finished) await deleteVideoChunks(targetId).catch(() => {});
+      });
     }
   });
 }
@@ -552,19 +485,6 @@ export default defineBackground(() => {
       return true;
     }
 
-    if (request.type === 'subjump:yt-innertube-streams') {
-      void fetchYouTubeInnertubeStreams(request.videoId, request.visitorData)
-        .then((streams) => sendResponse({ ok: true, texts: [], streams } satisfies BackgroundResponse))
-        .catch(() =>
-          sendResponse({
-            ok: false,
-            error: '获取 YouTube 流信息失败',
-            code: 'network',
-          } satisfies BackgroundResponse),
-        );
-      return true;
-    }
-
     if (request.type === 'subjump:dict-lookup') {
       void lookupDictWord(request.word)
         .then((dict) => sendResponse({ ok: true, texts: [], dict } satisfies BackgroundResponse))
@@ -572,6 +492,19 @@ export default defineBackground(() => {
           sendResponse({
             ok: false,
             error: '查词失败',
+            code: 'network',
+          } satisfies BackgroundResponse),
+        );
+      return true;
+    }
+
+    if (request.type === 'subjump:dict-phrases') {
+      void getDictPhrases()
+        .then((phrases) => sendResponse({ ok: true, texts: [], phrases } satisfies BackgroundResponse))
+        .catch(() =>
+          sendResponse({
+            ok: false,
+            error: '词组索引加载失败',
             code: 'network',
           } satisfies BackgroundResponse),
         );

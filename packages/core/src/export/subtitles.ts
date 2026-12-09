@@ -86,6 +86,7 @@ export function sanitizeDownloadFilename(name: string, fallback = 'subjump-media
 const FS_ILLEGAL = /[\\/:*?"<>|#^[\]~\p{Cc}\p{Cf}\p{Cs}]/gu;
 const FS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 const FS_MAX_BYTES = 180;
+const utf8Encoder = new TextEncoder();
 
 /**
  * 针对 File System Access API 的严格文件名清洗。
@@ -105,10 +106,9 @@ export function sanitizeFileSystemFilename(
     .replace(/[. ]+$/g, '');
   if (!cleaned) return fallback;
   if (FS_RESERVED.test(cleaned)) cleaned = `_${cleaned}`;
-  const encoder = new TextEncoder();
-  if (encoder.encode(cleaned).length > FS_MAX_BYTES) {
+  if (utf8Encoder.encode(cleaned).length > FS_MAX_BYTES) {
     const chars = [...cleaned];
-    while (chars.length > 0 && encoder.encode(chars.join('')).length > FS_MAX_BYTES) {
+    while (chars.length > 0 && utf8Encoder.encode(chars.join('')).length > FS_MAX_BYTES) {
       chars.pop();
     }
     cleaned = chars.join('').replace(/[. ]+$/g, '');

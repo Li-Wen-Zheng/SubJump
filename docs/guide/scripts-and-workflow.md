@@ -12,7 +12,7 @@
 | `scripts/zip.mjs` | `npm.cmd run zip` | 在 `wxt zip` 之后复制到 `release/subjump-<version>-chrome.zip` 与 `-edge.zip`，并**清空重解压**到 `release/subjump-<version>-chrome`（用户本地 Chrome 实际加载路径） |
 | `scripts/bump.mjs` | `npm.cmd run bump -- <ver>` | 同步升级根 `package.json`、`extension/package.json`、`extension/wxt.config.ts` 版本号 |
 | `scripts/generate-icons.mjs` | `npm.cmd run icons` | 纯 Node 生成 `16/32/48/96/128px` PNG 图标至 `extension/public/icon/` |
-| `scripts/smoke.mjs` | `npm.cmd run smoke` | Playwright 端到端冒烟测试：校验 Options/Popup 渲染、后台 Google 翻译、B 站与 YouTube 真实页面挂载与字幕层样式 |
+| `scripts/smoke.mjs` | `npm.cmd run smoke` | Playwright 端到端冒烟测试：校验 Options/Popup 渲染、后台 Google 翻译、YouTube 真实页面挂载与字幕层样式 |
 
 ---
 

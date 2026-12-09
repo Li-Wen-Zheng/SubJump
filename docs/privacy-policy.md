@@ -21,7 +21,7 @@ SubJump 没有自有服务器、没有账号系统，也不收集使用统计。
 | 离线视频与字幕 | 断网时浏览与逐句播放 | 浏览器本地 IndexedDB | 直到你手动清除 |
 | 本地翻译缓存 | 减少重复请求 | 浏览器本地存储 | 上限 5000 条 / 2MB |
 
-扩展不读取、不存储你的 B 站或 YouTube 登录凭据。B 站 API 请求使用浏览器现有会话；未登录时走匿名字幕旁路。
+扩展不读取、不存储你的 YouTube 登录凭据。
 
 ## 3. 数据发送给谁
 
@@ -36,8 +36,7 @@ SubJump 没有自有服务器、没有账号系统，也不收集使用统计。
 |---|---|
 | `storage` | 保存设置、翻译缓存与离线视频索引 |
 | `*://*.youtube.com/*` | 在当前 YouTube 视频页读取字幕与播放器状态 |
-| `*://*.bilibili.com/*` | 在当前 B 站视频页读取字幕列表与播放器状态 |
-| `*://*.hdslb.com/*` | 下载 B 站字幕 JSON |
+| `*://*.googlevideo.com/*` | 下载 YouTube 离线视频与音频流 |
 | `https://translate.googleapis.com/*` | 默认翻译引擎 |
 | 可选 `https://*/*` | 仅在你配置其他翻译服务时按需申请 |
 
@@ -56,7 +55,7 @@ v1.0 不启用本地桥，也不提供文件导出，不与 Glide 或其他应�
 
 ## 8. 第三方声明
 
-SubJump 是独立项目，与 Google LLC、YouTube、哔哩哔哩（Bilibili）无隶属或背书关系。YouTube、Bilibili 等名称归其各自权利人所有。
+SubJump 是独立项目，与 Google LLC、YouTube 无隶属或背书关系。YouTube 等名称归其各自权利人所有。
 
 ## 9. 变更
 

@@ -10,8 +10,11 @@ import type {
   PagePlayerInfo,
   PagePoTokenParams,
   PagePoTokenResult,
+  PageSabrClientInfo,
+  PageSabrConfig,
   PageTranslateParams,
   PageYouTubeStreams,
+  RawSabrFormat,
   StreamCandidate,
 } from '@/shared/protocol';
 
@@ -45,6 +48,18 @@ interface HookedPlaybackUrl {
   videoId?: string;
 }
 
+interface HookedSabrRequest {
+  url: string;
+  ei?: string;
+  id?: string;
+  n?: string;
+  isSabr: boolean;
+  isAd: boolean;
+  videoId?: string;
+  bodyBase64?: string;
+  at: number;
+}
+
 interface RawStreamingFormat {
   url?: unknown;
   mimeType?: unknown;
@@ -52,10 +67,47 @@ interface RawStreamingFormat {
   width?: unknown;
   height?: unknown;
   contentLength?: unknown;
+  lastModified?: unknown;
+  xtags?: unknown;
+  fps?: unknown;
+  audioQuality?: unknown;
+  audioChannels?: unknown;
+  bitrate?: unknown;
+  averageBitrate?: unknown;
+  quality?: unknown;
+  qualityLabel?: unknown;
+  audioTrack?: unknown;
+  colorInfo?: unknown;
+  isDrc?: unknown;
+  isVb?: unknown;
+  isSr?: unknown;
+  approxDurationMs?: unknown;
+  targetDurationSec?: unknown;
+}
+
+interface RawPlayerResponseShape {
+  videoDetails?: {
+    videoId?: unknown;
+    isPostLiveDvr?: unknown;
+  };
+  streamingData?: {
+    formats?: RawStreamingFormat[];
+    adaptiveFormats?: RawStreamingFormat[];
+    serverAbrStreamingUrl?: unknown;
+  };
+  playerConfig?: {
+    mediaCommonConfig?: {
+      mediaUstreamerRequestConfig?: {
+        videoPlaybackUstreamerConfig?: unknown;
+      };
+    };
+  };
 }
 
 const hooked: HookedCaptionUrl[] = [];
 const hookedStreams: HookedPlaybackUrl[] = [];
+const hookedSabrRequests: HookedSabrRequest[] = [];
+const MAX_SABR_BODY_BYTES = 65_536;
 
 function isAdPlayingNow(): boolean {
   const player = document.getElementById('movie_player');
@@ -143,9 +195,86 @@ function recordPlaybackUrl(rawUrl: string): void {
   }
 }
 
+function bytesToBase64(bytes: Uint8Array): string | undefined {
+  if (bytes.byteLength === 0 || bytes.byteLength > MAX_SABR_BODY_BYTES) return undefined;
+  let binary = '';
+  const step = 0x8000;
+  for (let offset = 0; offset < bytes.byteLength; offset += step) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + step));
+  }
+  return btoa(binary);
+}
+
+function recordSabrRequest(rawUrl: string, bodyBase64?: string): HookedSabrRequest | null {
+  if (!rawUrl.includes('/videoplayback')) return null;
+  const absolute = absolutize(rawUrl);
+  if (!absolute) return null;
+  try {
+    const parsed = new URL(absolute);
+    const ei = parsed.searchParams.get('ei') ?? undefined;
+    const id = parsed.searchParams.get('id') ?? undefined;
+    const n = parsed.searchParams.get('n') ?? undefined;
+    const isSabr =
+      parsed.searchParams.get('sabr') === '1' || parsed.searchParams.get('ump') === '1';
+    if (!isSabr && !n) return null;
+
+    const videoId = currentVideoIdFromUrl() ?? undefined;
+    const isAd = isAdPlayingNow();
+    const existing = hookedSabrRequests.find(
+      (entry) => entry.ei === ei && entry.n === n && entry.isSabr === isSabr,
+    );
+    if (existing) {
+      existing.at = Date.now();
+      existing.url = absolute;
+      if (bodyBase64) existing.bodyBase64 = bodyBase64;
+      return existing;
+    }
+    const entry: HookedSabrRequest = {
+      url: absolute,
+      isSabr,
+      isAd,
+      at: Date.now(),
+      ...(ei ? { ei } : {}),
+      ...(id ? { id } : {}),
+      ...(n ? { n } : {}),
+      ...(videoId ? { videoId } : {}),
+      ...(bodyBase64 ? { bodyBase64 } : {}),
+    };
+    hookedSabrRequests.push(entry);
+    if (hookedSabrRequests.length > 60) hookedSabrRequests.shift();
+    return entry;
+  } catch {
+    return null;
+  }
+}
+
+function attachBodyToSabrEntry(entry: HookedSabrRequest, body: unknown): void {
+  if (!body) return;
+  try {
+    if (body instanceof ArrayBuffer) {
+      const encoded = bytesToBase64(new Uint8Array(body));
+      if (encoded) entry.bodyBase64 = encoded;
+    } else if (ArrayBuffer.isView(body)) {
+      const encoded = bytesToBase64(new Uint8Array(body.buffer, body.byteOffset, body.byteLength));
+      if (encoded) entry.bodyBase64 = encoded;
+    } else if (body instanceof Blob && body.size > 0 && body.size <= MAX_SABR_BODY_BYTES) {
+      void body
+        .arrayBuffer()
+        .then((buf) => {
+          const encoded = bytesToBase64(new Uint8Array(buf));
+          if (encoded) entry.bodyBase64 = encoded;
+        })
+        .catch(() => {});
+    }
+  } catch {
+    // ignore
+  }
+}
+
 function recordNetworkUrl(rawUrl: string): void {
   recordCaptionUrl(rawUrl);
   recordPlaybackUrl(rawUrl);
+  recordSabrRequest(rawUrl);
 }
 
 function installCaptionHooks(): void {
@@ -159,7 +288,31 @@ function installCaptionHooks(): void {
             : input instanceof URL
               ? input.toString()
               : input.url;
-        if (raw) recordNetworkUrl(raw);
+        if (raw) {
+          recordCaptionUrl(raw);
+          recordPlaybackUrl(raw);
+          if (raw.includes('/videoplayback')) {
+            const entry = recordSabrRequest(raw);
+            if (entry) {
+              if (init?.body) {
+                attachBodyToSabrEntry(entry, init.body);
+              } else if (input instanceof Request && input.method.toUpperCase() === 'POST') {
+                try {
+                  const cloned = input.clone();
+                  void cloned
+                    .arrayBuffer()
+                    .then((buf) => {
+                      const encoded = bytesToBase64(new Uint8Array(buf));
+                      if (encoded) entry.bodyBase64 = encoded;
+                    })
+                    .catch(() => {});
+                } catch {
+                  // Request body 可能不可克隆，忽略
+                }
+              }
+            }
+          }
+        }
       } catch {
         // 保留页面原始行为
       }
@@ -170,6 +323,7 @@ function installCaptionHooks(): void {
   }
 
   try {
+    const xhrSabrMeta = new WeakMap<XMLHttpRequest, { url: string; entry: HookedSabrRequest | null }>();
     const originalOpen = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = function patchedOpen(
       this: XMLHttpRequest,
@@ -178,7 +332,12 @@ function installCaptionHooks(): void {
       ...rest: unknown[]
     ) {
       try {
-        recordNetworkUrl(typeof url === 'string' ? url : url.toString());
+        const raw = typeof url === 'string' ? url : url.toString();
+        recordCaptionUrl(raw);
+        recordPlaybackUrl(raw);
+        if (raw.includes('/videoplayback')) {
+          xhrSabrMeta.set(this, { url: raw, entry: recordSabrRequest(raw) });
+        }
       } catch {
         // ignore
       }
@@ -188,6 +347,23 @@ function installCaptionHooks(): void {
         ...rest,
       ]) as void;
     } as typeof XMLHttpRequest.prototype.open;
+
+    const originalSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.send = function patchedSend(
+      this: XMLHttpRequest,
+      body?: Document | XMLHttpRequestBodyInit | null,
+    ) {
+      try {
+        const meta = xhrSabrMeta.get(this);
+        if (meta && body) {
+          const entry = meta.entry ?? recordSabrRequest(meta.url);
+          if (entry) attachBodyToSabrEntry(entry, body);
+        }
+      } catch {
+        // ignore
+      }
+      return originalSend.call(this, body);
+    };
   } catch {
     // ignore
   }
@@ -214,10 +390,6 @@ function currentVideoIdFromUrl(): string | null {
   } catch {
     return null;
   }
-}
-
-function readTracksFromResponse(response: unknown): RawCaptionTrack[] {
-  return parseRawTracks(response);
 }
 
 function parseRawTracks(input: unknown): RawCaptionTrack[] {
@@ -265,12 +437,12 @@ function collectTracks(player: YouTubePlayerElement | null): Track[] {
     // ignore
   }
   try {
-    raw.push(...readTracksFromResponse(player?.getPlayerResponse?.()));
+    raw.push(...parseRawTracks(player?.getPlayerResponse?.()));
   } catch {
     // ignore
   }
   try {
-    raw.push(...readTracksFromResponse((window as unknown as { ytInitialPlayerResponse?: unknown }).ytInitialPlayerResponse));
+    raw.push(...parseRawTracks((window as unknown as { ytInitialPlayerResponse?: unknown }).ytInitialPlayerResponse));
   } catch {
     // ignore
   }
@@ -390,17 +562,20 @@ function toStreamCandidate(
 }
 
 // ---------------- 页面内 Innertube 流解析 ----------------
-// 同源请求可以拿到 VISIONOS / IOS_PRODUCER 等客户端的 mp4 直链；
-// 同样的请求从扩展后台发出时拿不到这些流，因此必须在页面上下文执行。
+// 同源无 Cookie 请求在非风控 IP 上可直接拿到 VISIONOS / IOS_PRODUCER 的 mp4 直链；
+// 注意：VISIONOS / IOS_PRODUCER 不支持登录态 Cookie，必须使用 credentials: 'omit'。
 
 interface InnertubeClientEntry {
   id: number;
+  supportsCookies: boolean;
   client: Record<string, string | number>;
+  thirdParty?: Record<string, string>;
 }
 
 const PAGE_INNERTUBE_CLIENTS: InnertubeClientEntry[] = [
   {
     id: 101,
+    supportsCookies: false,
     client: {
       clientName: 'VISIONOS',
       clientVersion: '1.02',
@@ -414,6 +589,7 @@ const PAGE_INNERTUBE_CLIENTS: InnertubeClientEntry[] = [
   },
   {
     id: 92,
+    supportsCookies: false,
     client: {
       clientName: 'IOS_PRODUCER',
       clientVersion: '0.147.945',
@@ -426,34 +602,16 @@ const PAGE_INNERTUBE_CLIENTS: InnertubeClientEntry[] = [
     },
   },
   {
-    id: 7,
-    client: {
-      clientName: 'TVHTML5',
-      clientVersion: '5.20260707',
-      deviceMake: 'Samsung',
-      deviceModel: 'UKS9800',
-      osName: 'Tizen',
-      osVersion: '2.4.0',
-      hl: 'en',
-      gl: 'US',
-    },
-  },
-  {
     id: 56,
+    supportsCookies: false,
     client: {
       clientName: 'WEB_EMBEDDED_PLAYER',
       clientVersion: '2.20260708.00.00',
       hl: 'en',
       gl: 'US',
     },
-  },
-  {
-    id: 2,
-    client: {
-      clientName: 'MWEB',
-      clientVersion: '2.20260708.05.00',
-      hl: 'en',
-      gl: 'US',
+    thirdParty: {
+      embedUrl: 'https://www.reddit.com/',
     },
   },
 ];
@@ -465,18 +623,20 @@ async function fetchInnertubeStreams(
   const collected = await Promise.all(
     PAGE_INNERTUBE_CLIENTS.map(async (entry) => {
       try {
+        const context: Record<string, unknown> = { client: entry.client };
+        if (entry.thirdParty) context.thirdParty = entry.thirdParty;
         const response = await fetch('/youtubei/v1/player?prettyPrint=false', {
           method: 'POST',
-          credentials: 'include',
+          credentials: entry.supportsCookies ? 'include' : 'omit',
           headers: {
             'Content-Type': 'application/json',
             'X-YouTube-Client-Name': String(entry.id),
             'X-YouTube-Client-Version': String(entry.client.clientVersion ?? ''),
-            ...(visitorData ? { 'X-Goog-Visitor-Id': visitorData } : {}),
+            ...(entry.supportsCookies && visitorData ? { 'X-Goog-Visitor-Id': visitorData } : {}),
           },
           body: JSON.stringify({
             videoId,
-            context: { client: entry.client },
+            context,
             contentCheckOk: true,
             racyCheckOk: true,
           }),
@@ -534,19 +694,220 @@ async function fetchInnertubeStreams(
   return { videoId, muxed, adaptiveVideo, adaptiveAudio };
 }
 
+function currentPlayerResponse(
+  player: YouTubePlayerElement | null,
+  expectedVideoId: string,
+): RawPlayerResponseShape | undefined {
+  const fromPlayer = player?.getPlayerResponse?.() as RawPlayerResponseShape | undefined;
+  const playerVid =
+    typeof fromPlayer?.videoDetails?.videoId === 'string'
+      ? fromPlayer.videoDetails.videoId
+      : undefined;
+  if (fromPlayer && (!expectedVideoId || !playerVid || playerVid === expectedVideoId)) {
+    return fromPlayer;
+  }
+  const initial = (window as unknown as { ytInitialPlayerResponse?: RawPlayerResponseShape })
+    .ytInitialPlayerResponse;
+  const initialVid =
+    typeof initial?.videoDetails?.videoId === 'string'
+      ? initial.videoDetails.videoId
+      : undefined;
+  if (initial && (!expectedVideoId || !initialVid || initialVid === expectedVideoId)) {
+    return initial;
+  }
+  return fromPlayer ?? initial;
+}
+
+function toRawSabrFormat(raw: RawStreamingFormat): RawSabrFormat | null {
+  if (typeof raw.itag !== 'number' || !Number.isFinite(raw.itag)) return null;
+  const bitrate = typeof raw.bitrate === 'number' && Number.isFinite(raw.bitrate) ? raw.bitrate : 0;
+  const audioTrackObj =
+    raw.audioTrack && typeof raw.audioTrack === 'object'
+      ? (raw.audioTrack as { id?: unknown })
+      : undefined;
+  const colorInfoObj =
+    raw.colorInfo && typeof raw.colorInfo === 'object'
+      ? (raw.colorInfo as Record<string, unknown>)
+      : undefined;
+  return {
+    itag: raw.itag,
+    bitrate,
+    ...(typeof raw.lastModified === 'string' ? { lastModified: raw.lastModified } : {}),
+    ...(typeof raw.xtags === 'string' ? { xtags: raw.xtags } : {}),
+    ...(typeof raw.fps === 'number' ? { fps: raw.fps } : {}),
+    ...(typeof raw.width === 'number' ? { width: raw.width } : {}),
+    ...(typeof raw.height === 'number' ? { height: raw.height } : {}),
+    ...(typeof raw.mimeType === 'string' ? { mimeType: raw.mimeType } : {}),
+    ...(typeof raw.audioQuality === 'string' ? { audioQuality: raw.audioQuality } : {}),
+    ...(typeof raw.audioChannels === 'number' ? { audioChannels: raw.audioChannels } : {}),
+    ...(typeof raw.averageBitrate === 'number' ? { averageBitrate: raw.averageBitrate } : {}),
+    ...(typeof raw.quality === 'string' ? { quality: raw.quality } : {}),
+    ...(typeof raw.qualityLabel === 'string' ? { qualityLabel: raw.qualityLabel } : {}),
+    ...(typeof audioTrackObj?.id === 'string' ? { audioTrack: { id: audioTrackObj.id } } : {}),
+    ...(colorInfoObj ? { colorInfo: colorInfoObj } : {}),
+    ...(typeof raw.isDrc === 'boolean' ? { isDrc: raw.isDrc } : {}),
+    ...(typeof raw.isVb === 'boolean' ? { isVb: raw.isVb } : {}),
+    ...(typeof raw.isSr === 'boolean' ? { isSr: raw.isSr } : {}),
+    ...(typeof raw.approxDurationMs === 'string' || typeof raw.approxDurationMs === 'number'
+      ? { approxDurationMs: String(raw.approxDurationMs) }
+      : {}),
+    ...(typeof raw.contentLength === 'string' || typeof raw.contentLength === 'number'
+      ? { contentLength: String(raw.contentLength) }
+      : {}),
+    ...(typeof raw.targetDurationSec === 'number'
+      ? { targetDurationSec: raw.targetDurationSec }
+      : {}),
+  };
+}
+
+function readYtcfgValue(key: string): unknown {
+  try {
+    const ytcfg = (window as unknown as { ytcfg?: { get?: (k: string) => unknown } }).ytcfg;
+    return ytcfg?.get?.(key);
+  } catch {
+    return undefined;
+  }
+}
+
+function readYtcfgString(key: string): string | undefined {
+  const value = readYtcfgValue(key);
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
+
+function readSabrClientInfo(): PageSabrClientInfo {
+  const clientVersion = readYtcfgString('INNERTUBE_CLIENT_VERSION') ?? '2.20260708.00.00';
+  const hl = readYtcfgString('HL');
+  return {
+    clientName: 1,
+    clientVersion,
+    ...(hl ? { hl } : {}),
+  };
+}
+
+function findMatchingHookedSabr(params: {
+  rawEi?: string;
+  rawId?: string;
+  rawN?: string;
+  videoId: string;
+}): { solvedN?: string; bodyBase64?: string } {
+  const { rawEi, rawId, rawN, videoId } = params;
+  const matchTier = (entry: HookedSabrRequest): number => {
+    if (rawEi && entry.ei && entry.ei === rawEi) return 0;
+    if (rawId && entry.id && entry.id === rawId) return 1;
+    if (videoId && entry.videoId === videoId && !entry.isAd && entry.isSabr) return 2;
+    return -1;
+  };
+
+  let bestN: string | undefined;
+  let bestNTier = 99;
+  let bestNChanged = false;
+  let bestBody: string | undefined;
+  let bestBodyTier = 99;
+
+  for (let i = hookedSabrRequests.length - 1; i >= 0; i -= 1) {
+    const entry = hookedSabrRequests[i]!;
+    const tier = matchTier(entry);
+    if (tier < 0) continue;
+
+    if (entry.n) {
+      const changed = Boolean(rawN && entry.n !== rawN);
+      if (tier < bestNTier || (tier === bestNTier && changed && !bestNChanged)) {
+        bestN = entry.n;
+        bestNTier = tier;
+        bestNChanged = changed;
+      }
+    }
+    if (entry.bodyBase64 && tier < bestBodyTier) {
+      bestBody = entry.bodyBase64;
+      bestBodyTier = tier;
+    }
+    if (bestNTier === 0 && bestNChanged && bestBodyTier === 0) break;
+  }
+
+  return {
+    ...(bestN ? { solvedN: bestN } : {}),
+    ...(bestBody ? { bodyBase64: bestBody } : {}),
+  };
+}
+
+async function playerSabrConfig(): Promise<PageSabrConfig | null> {
+  const player = getPlayer();
+  const videoId = player?.getVideoData?.()?.video_id ?? currentVideoIdFromUrl() ?? '';
+  if (!videoId) return null;
+
+  const response = currentPlayerResponse(player, videoId);
+  const rawSabrUrl =
+    typeof response?.streamingData?.serverAbrStreamingUrl === 'string'
+      ? response.streamingData.serverAbrStreamingUrl
+      : '';
+  const ustreamer =
+    typeof response?.playerConfig?.mediaCommonConfig?.mediaUstreamerRequestConfig
+      ?.videoPlaybackUstreamerConfig === 'string'
+      ? response.playerConfig.mediaCommonConfig.mediaUstreamerRequestConfig
+          .videoPlaybackUstreamerConfig
+      : '';
+  if (!rawSabrUrl || !ustreamer) return null;
+
+  const formats = (response?.streamingData?.adaptiveFormats ?? [])
+    .map((raw) => toRawSabrFormat(raw))
+    .filter((item): item is RawSabrFormat => item !== null);
+  if (formats.length === 0) return null;
+
+  let parsedRaw: URL;
+  try {
+    parsedRaw = new URL(rawSabrUrl);
+  } catch {
+    return null;
+  }
+  const rawEi = parsedRaw.searchParams.get('ei') ?? undefined;
+  const rawId = parsedRaw.searchParams.get('id') ?? undefined;
+  const rawN = parsedRaw.searchParams.get('n') ?? undefined;
+
+  let matched = findMatchingHookedSabr({
+    ...(rawEi ? { rawEi } : {}),
+    ...(rawId ? { rawId } : {}),
+    ...(rawN ? { rawN } : {}),
+    videoId,
+  });
+
+  // 页面刚打开时首条 SABR 请求可能仍在发出，短等 1.5s 让播放器完成 n 参数解算
+  if (rawN && !matched.solvedN) {
+    const deadline = Date.now() + 1500;
+    while (Date.now() < deadline && !matched.solvedN) {
+      await new Promise((resolve) => window.setTimeout(resolve, 150));
+      matched = findMatchingHookedSabr({
+        ...(rawEi ? { rawEi } : {}),
+        ...(rawId ? { rawId } : {}),
+        ...(rawN ? { rawN } : {}),
+        videoId,
+      });
+    }
+  }
+
+  let effectiveUrl = rawSabrUrl;
+  if (matched.solvedN) {
+    parsedRaw.searchParams.set('n', matched.solvedN);
+    effectiveUrl = parsedRaw.toString();
+  }
+  const hasSolvedN = !rawN || Boolean(matched.solvedN);
+
+  return {
+    videoId,
+    serverAbrStreamingUrl: effectiveUrl,
+    videoPlaybackUstreamerConfig: ustreamer,
+    formats,
+    clientInfo: readSabrClientInfo(),
+    hasSolvedN,
+    ...(matched.bodyBase64 ? { capturedBodyBase64: matched.bodyBase64 } : {}),
+    ...(response?.videoDetails?.isPostLiveDvr === true ? { isPostLiveDvr: true } : {}),
+  };
+}
+
 function playerStreams(): PageYouTubeStreams {
   const player = getPlayer();
   const videoId =
     player?.getVideoData?.()?.video_id ?? currentVideoIdFromUrl() ?? '';
-  const response = (player?.getPlayerResponse?.() ??
-    (window as unknown as { ytInitialPlayerResponse?: unknown }).ytInitialPlayerResponse) as
-    | {
-        streamingData?: {
-          formats?: RawStreamingFormat[];
-          adaptiveFormats?: RawStreamingFormat[];
-        };
-      }
-    | undefined;
+  const response = currentPlayerResponse(player, videoId);
 
   const muxed: StreamCandidate[] = [];
   const adaptiveMetaByItag = new Map<number, RawStreamingFormat>();
@@ -667,13 +1028,22 @@ function findWebPoClientFactory(): WebPoClientFactory | null {
 }
 
 function readVisitorData(): string | undefined {
-  try {
-    const ytcfg = (window as unknown as { ytcfg?: { get?: (key: string) => unknown } }).ytcfg;
-    const value = ytcfg?.get?.('VISITOR_DATA');
-    return typeof value === 'string' && value ? value : undefined;
-  } catch {
-    return undefined;
-  }
+  return readYtcfgString('VISITOR_DATA');
+}
+
+function readDataSyncId(): string | undefined {
+  const raw = readYtcfgString('DATASYNC_ID');
+  if (!raw) return undefined;
+  const primary = raw.split('||')[0]?.trim();
+  return primary || undefined;
+}
+
+function readDelegatedSessionId(): string | undefined {
+  return readYtcfgString('DELEGATED_SESSION_ID');
+}
+
+function readLoggedIn(): boolean {
+  return readYtcfgValue('LOGGED_IN') === true;
 }
 
 async function mintPoToken(binding: string): Promise<string> {
@@ -698,15 +1068,34 @@ async function playerPoToken(params: PagePoTokenParams): Promise<PagePoTokenResu
   const cached = poTokenCache.get(videoId);
   if (cached && Date.now() - cached.at < PO_TOKEN_CACHE_MS) return cached.result;
 
+  const loggedIn = readLoggedIn();
+  const delegatedId = readDelegatedSessionId();
+  const dataSyncId = readDataSyncId();
   const visitorData = readVisitorData();
   const tokens: PagePoTokenResult['tokens'] = [];
   const errors: string[] = [];
-  const bindings: Array<{ binding: 'video' | 'visitor'; value: string | undefined }> = [
-    { binding: 'video', value: videoId },
-    { binding: 'visitor', value: visitorData },
-  ];
+
+  // 登录态下 GVS PO Token 绑定到 DELEGATED_SESSION_ID（品牌号）或 DATASYNC_ID（|| 前半段）；
+  // 未登录态下绑定到 VISITOR_DATA；videoId 用于 player 级校验。
+  const bindings: Array<{
+    binding: 'delegated' | 'datasync' | 'visitor' | 'video';
+    value: string | undefined;
+  }> = loggedIn
+    ? [
+        { binding: 'delegated', value: delegatedId },
+        { binding: 'datasync', value: dataSyncId },
+        { binding: 'video', value: videoId },
+        { binding: 'visitor', value: visitorData },
+      ]
+    : [
+        { binding: 'visitor', value: visitorData },
+        { binding: 'video', value: videoId },
+      ];
+
+  const seenValues = new Set<string>();
   for (const entry of bindings) {
-    if (!entry.value) continue;
+    if (!entry.value || seenValues.has(entry.value)) continue;
+    seenValues.add(entry.value);
     try {
       tokens.push({ binding: entry.binding, token: await mintPoToken(entry.value) });
     } catch (error) {
@@ -718,6 +1107,7 @@ async function playerPoToken(params: PagePoTokenParams): Promise<PagePoTokenResu
   }
   const result: PagePoTokenResult = {
     tokens,
+    loggedIn,
     ...(visitorData ? { visitorData } : {}),
   };
   poTokenCache.set(videoId, { at: Date.now(), result });
@@ -736,18 +1126,25 @@ export default defineContentScript({
       'player.streams': () => playerStreams(),
       'player.innertubeStreams': (params) =>
         fetchInnertubeStreams((params ?? {}) as PageInnertubeStreamsParams),
+      'player.sabrConfig': () => playerSabrConfig(),
       'player.skipAd': () => tryClickYouTubeAdSkip(document),
       'player.poToken': (params) => playerPoToken((params ?? {}) as PagePoTokenParams),
       'builtin.availability': (params) =>
         builtinAvailability((params ?? {}) as { source?: string; target?: string }),
       'builtin.translate': (params) => builtinTranslate((params ?? {}) as PageTranslateParams),
     });
-    // 定期清理过期 hook，避免长会话累积
+    // 定期清理过期 hook 与 PO Token 缓存，避免长会话累积
     setInterval(() => {
-      const cutoff = Date.now() - 10 * 60 * 1000;
+      const cutoff = Date.now() - PO_TOKEN_CACHE_MS;
       while (hooked.length > 0 && (hooked[0]?.at ?? 0) < cutoff) hooked.shift();
       while (hookedStreams.length > 0 && (hookedStreams[0]?.at ?? 0) < cutoff) {
         hookedStreams.shift();
+      }
+      while (hookedSabrRequests.length > 0 && (hookedSabrRequests[0]?.at ?? 0) < cutoff) {
+        hookedSabrRequests.shift();
+      }
+      for (const [key, entry] of poTokenCache) {
+        if (entry.at < cutoff) poTokenCache.delete(key);
       }
     }, 60_000);
   },

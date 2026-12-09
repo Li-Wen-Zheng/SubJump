@@ -16,12 +16,11 @@
 | `cues.ts` | `CueIndex`（二分查找当前/上/下一句、高亮索引）、`mergeFragmentedCues`（智能合并断句）、`dedupeRollingCues`（去重滚动字幕）、`wordProgressAt`（词级同步进度） |
 | `autopause.ts` | `AutoPause` 状态机：句末自动暂停的武装（arm）、触发（tick）、跳转/倍速/人工暂停防误触处理 |
 | `download-quality.ts` | `DOWNLOAD_QUALITY_OPTIONS`、`DownloadQuality`、`downloadQualityTargetHeight`、`qualityMatchScore`（多清晰度流匹配打分） |
+| `scroll-motion.ts` | `SidebarScrollEffect`、`SIDEBAR_SCROLL_EFFECTS`、`DEFAULT_SCROLL_EFFECT`、`normalizeScrollEffect` 与 6 套 60/120fps 字幕滚动物理积分原语（`stepSpring`/`stepExpo`/`computeDeadzoneTarget`/`computeCascadeDelay`/`computeTeleprompterProgress`） |
 | `errors.ts` | `SubJumpError` 结构化错误类型与用户友好提示 |
 | `languages.ts` | 语言码规范化、站点语言匹配工具 |
-| `md5.ts` | 纯 TS MD5 实现（供 B 站 WBI 签名使用） |
-| `wbi.ts` | B 站接口 WBI 签名算法：`extractWbiKeys`、`wbiSignedUrl` |
+| `md5.ts` | 纯 TS MD5 实现（供本地翻译缓存生成键名使用） |
 | `parsers/youtube.ts` | YouTube TimedText `json3`（含词级时间戳）与 `xml` 解析、`normalizeYouTubeTimedTextUrl`、`pickTrack` |
-| `parsers/bilibili.ts` | B 站播放器字幕列表与 JSON 字幕体解析、`assertBilibiliOwnership`、`pickBilibiliTrack`、`normalizeBilibiliSubtitleUrl` |
 | `parsers/subtitle-file.ts` | 本地手动导入字幕解析（`.srt` / `.vtt` / `.txt` / `.xml`） |
 | `translate/cache.ts` | 本地翻译结果缓存（LRU / 持久化读写接口） |
 | `translate/queue.ts` | 分批并发翻译队列：按视口优先级调度、防重入、重试与错误回传 |
@@ -31,10 +30,11 @@
 
 - `cues.test.ts` — 断句合并、滚动去重、词级高亮与二分跳句
 - `autopause.test.ts` — 自动暂停边界状态机
-- `parsers.test.ts` — YouTube / B 站 / 本地字幕解析
+- `parsers.test.ts` — YouTube / 本地字幕解析
 - `translate.test.ts` — 翻译队列调度与缓存命中
-- `wbi.test.ts` — B 站 WBI 签名校验
+- `md5.test.ts` — 纯 TS MD5 校验
 - `download-quality.test.ts` — 清晰度打分与规范化
+- `scroll-motion.test.ts` — 6 套滚动动效目录规范化、弹簧/指数帧率无关性、舒适区、级联延迟与提词器进度
 - `languages.test.ts` — 语言代码归一
 - `subtitles-export.test.ts` — SRT / VTT 导出与文件名清洗
 

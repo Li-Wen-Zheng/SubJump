@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
+import { SIDEBAR_SCROLL_EFFECTS } from '@/storage/settings';
 import type { SubjumpActions } from './actions';
-import { GlassSwitch, SlidingSegmented } from './controls';
+import {
+  BG_MODE_OPTIONS,
+  GlassSwitch,
+  HIGHLIGHT_OPTIONS,
+  SlidingSegmented,
+  THEME_OPTIONS,
+} from './controls';
 import { rangePctStyle } from './glass';
 import {
   CloseIcon,
@@ -18,24 +25,6 @@ const POPOVER_TABS: ReadonlyArray<readonly [PopoverTab, string]> = [
   ['learning', '学习'],
   ['tools', '工具'],
 ];
-
-const THEME_OPTIONS = [
-  ['auto', '跟随系统'],
-  ['light', '浅色'],
-  ['dark', '深色'],
-] as const;
-
-const BG_MODE_OPTIONS = [
-  ['transparent', '纯透明'],
-  ['frosted', '轻磨砂'],
-  ['soft-pill', '柔暗底'],
-  ['gradient', '渐隐带'],
-] as const;
-
-const HIGHLIGHT_OPTIONS = [
-  ['soft-tint', '柔蓝底块'],
-  ['underline', '蓝线底标'],
-] as const;
 
 /** 侧栏顶部设置浮层：按「显示 / 学习 / 工具」三分栏科学分组，支持外部点击与 Esc 关闭。 */
 export function SettingsPopover({
@@ -139,6 +128,31 @@ export function SettingsPopover({
           </div>
 
           <div className="sj-pop-group">
+            <div className="sj-pop-group-title">侧栏滚动动效（60fps GPU）</div>
+            <div className="sj-effect-grid" role="radiogroup" aria-label="侧栏滚动动效">
+              {SIDEBAR_SCROLL_EFFECTS.map((opt) => {
+                const active = state.sidebarScrollEffect === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    className={`sj-effect-pill${active ? ' is-active' : ''}`}
+                    onClick={() => actions.setSidebarScrollEffect(opt.value)}
+                    title={opt.description}
+                  >
+                    {opt.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="sj-effect-desc">
+              {SIDEBAR_SCROLL_EFFECTS.find((o) => o.value === state.sidebarScrollEffect)?.description}
+            </div>
+          </div>
+
+          <div className="sj-pop-group">
             <div className="sj-pop-group-title">视频内字幕样式</div>
             <GlassSwitch
               label="视频内显示字幕"
@@ -216,6 +230,11 @@ export function SettingsPopover({
               label="字幕悬停查词"
               checked={state.hoverDictEnabled}
               onChange={(checked) => actions.setHoverDictEnabled(checked)}
+            />
+            <GlassSwitch
+              label="词组/固定搭配下划线"
+              checked={state.phraseUnderlineEnabled}
+              onChange={(checked) => actions.setPhraseUnderlineEnabled(checked)}
             />
             <GlassSwitch
               label="查词时自动暂停视频"

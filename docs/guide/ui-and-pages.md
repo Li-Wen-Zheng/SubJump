@@ -7,19 +7,20 @@
 ## 1. 宿主挂载与视觉隔离（`extension/src/ui/`）
 
 在线视频页通过 **三个独立 Shadow DOM host** 实现零样式污染挂载（由 `mount.tsx` 创建、`layout.ts` 动态定位）：
-- `#subjump-ui-overlay`：挂入播放器容器（`#movie_player` / `.bpx-player-container`），渲染底部单句字幕与收起侧栏时的右上角微控条。
-- `#subjump-ui-sidebar`：优先嵌入右栏（YouTube `#secondary-inner` / B 站 `.right-container-inner`），不可用时退回右侧浮层，全屏时切为玻璃态抽屉。
+- `#subjump-ui-overlay`：挂入播放器容器（`#movie_player`），渲染底部单句字幕与收起侧栏时的右上角微控条。
+- `#subjump-ui-sidebar`：优先嵌入右栏（YouTube `#secondary-inner`），不可用时退回右侧浮层，全屏时切为玻璃态抽屉。
 - `#subjump-ui-global`：承载词典悬停卡、Toast、加载胶囊、错误弹窗与全屏展开按钮，随 `fullscreenElement` 同步切换。
 
 | 文件 | 核心职责 |
 | :--- | :--- |
 | `mount.tsx` | 创建 3 个 Shadow host，挂载单棵 React 根并通过 `createPortal` 分发 |
-| `layout.ts` | `SubjumpUiLayout`：隐藏站点原生字幕、动态对齐播放器高度、处理 B 站 Vue 首屏延迟防抖与全屏抽屉切换 |
+| `layout.ts` | `SubjumpUiLayout`：隐藏 YouTube 原生字幕、动态对齐播放器高度与全屏抽屉切换 |
 | `state.ts` | `SubjumpUiState` 与轻量订阅仓库 `Store<T>` |
 | `actions.ts` | `SubjumpActions` 动作契约（由 `controller.ts` 实现并注入 UI） |
-| `App.tsx` | `SubjumpApp` 根壳、`Sidebar`（头部/紧凑单行媒体栏/虚拟化列表/控制坞/可折叠快捷键条）、`CueRow`（`React.memo` 隔离逐词重渲染）、`ErrorPanel` |
+| `App.tsx` | `SubjumpApp` 根壳、`Sidebar`（头部/紧凑单行媒体栏/控制坞/可折叠快捷键条）、`SidebarSubtitleList`（`React.memo` 隔离虚拟列表与 60fps FLIP 滚动）、`CueRow`（`React.memo` 隔离逐词重渲染）、`ErrorPanel` |
+| `scroll-motion.ts` | `useSubtitleScrollMotion`：在线侧栏与离线视频库共享的 60/120fps GPU FLIP 滚动引擎，支持 6 套可切换动效（默认 `deadzone` 舒适区静稳跟随） |
 | `Overlay.tsx` | 播放器内单句双语字幕（支持 `text-wrap: balance` + 贴合最宽行宽度收紧）与右上角微控条（含一键展开侧栏） |
-| `SettingsPopover.tsx` | 侧栏三分栏快捷设置浮层（`显示` / `学习` / `工具`），支持 Shadow DOM `composedPath` 点击外部与 `Esc` 关闭 |
+| `SettingsPopover.tsx` | 侧栏三分栏快捷设置浮层（`显示` / `学习` / `工具`，内置 6 套侧栏滚动动效实时切换），支持 Shadow DOM `composedPath` 点击外部与 `Esc` 关闭 |
 | `controls.tsx` | 跨界面复用原语：`SlidingSegmented`（流体滑块分段器，支持 `sj`/`pg` 双前缀）、`GlassSwitch`（支持 `sidebar`/`page` 变体）、`CueText`、`renderSearchHighlighted` |
 | `DictHoverCard.tsx` | `useHoverDict` 悬停防抖状态机、`InteractiveCueWords` 词级拆分与 `DictHoverCard` 视口自适应释义浮卡 |
 | `glass.ts` | 玻璃态按钮指针扫光（直接写 `--sj-mx`/`--sj-my` 不触发 React 重渲染）、一次性图标脉冲动画 `triggerButtonPulse`、滑块进度 `rangePctStyle` |

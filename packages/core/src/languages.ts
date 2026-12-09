@@ -1,6 +1,6 @@
 /**
  * 语言码归一化：
- * - B 站 AI 轨道使用 ai-en / ai-zh 前缀
+ * - 统一去除常见 ai- / ai_ 前缀
  * - 大小写与下划线差异
  */
 export function normalizeLanguageCode(language: string): string {

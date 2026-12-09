@@ -26,7 +26,7 @@ export const GLIDE_EXPORT_LIMITS = {
   assetRetentionDays: 30,
 } as const;
 
-export const PlatformSchema = z.enum(['youtube', 'bilibili']);
+export const PlatformSchema = z.enum(['youtube']);
 export type Platform = z.infer<typeof PlatformSchema>;
 
 export const AssetKindSchema = z.enum(['clip', 'thumb']);

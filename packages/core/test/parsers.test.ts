@@ -1,16 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
-  assertBilibiliOwnership,
-  normalizeBilibiliSubtitleUrl,
   normalizeYouTubeTimedTextUrl,
-  parseBilibiliPlayerSubtitles,
-  parseBilibiliSubtitleBody,
   parseSubtitleFile,
   parseTimedText,
   parseYouTubeJson3,
   parseYouTubeTracks,
   parseYouTubeXml,
-  pickBilibiliTrack,
   pickTrack,
 } from '../src';
 
@@ -150,11 +145,11 @@ describe('YouTube 解析', () => {
     expect(parseYouTubeJson3('<html>')).toEqual([]);
   });
 
-  it('解析 XML 兜底', () => {
+  it('解析 XML 兜底（含命名与数字 HTML 实体）', () => {
     const xml =
-      '<?xml version="1.0"?><transcript><text start="1.2" dur="2.0">A &amp; B</text><text start="4" dur="1">C</text></transcript>';
+      '<?xml version="1.0"?><transcript><text start="1.2" dur="2.0">A &amp; B &#39;ok&#x27; &#8212; &#x2019;</text><text start="4" dur="1">C</text></transcript>';
     const cues = parseYouTubeXml(xml);
-    expect(cues.map((c) => c.text)).toEqual(['A & B', 'C']);
+    expect(cues.map((c) => c.text)).toEqual(["A & B 'ok' — ’", 'C']);
     expect(cues[0]?.end).toBeCloseTo(3.2);
   });
 
@@ -167,114 +162,6 @@ describe('YouTube 解析', () => {
       { text: 'Hello', start: 1, end: 1.5 },
       { text: 'world', start: 1.5, end: 3, spaceBefore: true },
     ]);
-  });
-});
-
-describe('B 站解析', () => {
-  const playerResponse = {
-    code: 0,
-    data: {
-      need_login_subtitle: true,
-      subtitles: [
-        {
-          id: 1,
-          lan: 'en-US',
-          lan_doc: '英语（美国）',
-          subtitle_url: '//i0.hdslb.com/bfs/subtitle/a.json',
-          ai_type: 1,
-        },
-        {
-          id: 2,
-          lan: 'en-US',
-          lan_doc: '英语（美国）人工',
-          subtitle_url: 'http://i0.hdslb.com/bfs/subtitle/b.json',
-          ai_type: 0,
-        },
-      ],
-    },
-  };
-
-  it('解析字幕轨并 https 化', () => {
-    const { tracks, needLogin } = parseBilibiliPlayerSubtitles(playerResponse);
-    expect(needLogin).toBe(true);
-    expect(tracks).toHaveLength(2);
-    expect(tracks[0]?.kind).toBe('asr');
-    expect(tracks[1]?.kind).toBe('cc');
-    expect(tracks[1]?.url).toBe('https://i0.hdslb.com/bfs/subtitle/b.json');
-    expect(pickBilibiliTrack(tracks, ['en'])?.id).toBe('2');
-  });
-
-  it('语言偏好匹配 B 站 ai-en / ai-zh 轨道', () => {
-    const { tracks } = parseBilibiliPlayerSubtitles({
-      data: {
-        subtitles: [
-          {
-            lan: 'ai-zh',
-            lan_doc: '中文（自动生成）',
-            subtitle_url: '//i0.hdslb.com/bfs/subtitle/zh.json',
-            ai_type: 1,
-          },
-          {
-            lan: 'ai-en',
-            lan_doc: '英语（自动翻译）',
-            subtitle_url: '//i0.hdslb.com/bfs/subtitle/en.json',
-            ai_type: 1,
-          },
-        ],
-      },
-    });
-    expect(pickBilibiliTrack(tracks, ['en'])?.language).toBe('ai-en');
-    expect(pickBilibiliTrack(tracks, ['zh-CN'])?.language).toBe('ai-zh');
-  });
-
-  it('支持 dm/view 的嵌套 subtitle.subtitles', () => {
-    const { tracks } = parseBilibiliPlayerSubtitles({
-      code: 0,
-      data: {
-        subtitle: {
-          subtitles: [
-            {
-              lan: 'en',
-              lan_doc: 'English',
-              subtitle_url: '//i0.hdslb.com/bfs/subtitle/c.json',
-            },
-          ],
-        },
-      },
-    });
-    expect(tracks).toHaveLength(1);
-    expect(tracks[0]?.url).toBe('https://i0.hdslb.com/bfs/subtitle/c.json');
-  });
-
-  it('URL 规范化幂等', () => {
-    expect(normalizeBilibiliSubtitleUrl('//a/b.json')).toBe('https://a/b.json');
-    expect(normalizeBilibiliSubtitleUrl('http://a/b.json')).toBe('https://a/b.json');
-    expect(normalizeBilibiliSubtitleUrl('https://a/b.json')).toBe('https://a/b.json');
-  });
-
-  it('解析字幕 body', () => {
-    const cues = parseBilibiliSubtitleBody({
-      body: [
-        { from: 0.5, to: 2.5, content: 'Hello\nworld' },
-        { from: 3, to: 2, content: 'invalid' },
-        { from: 3, to: 4, content: 'Second' },
-      ],
-    });
-    expect(cues.map((c) => c.text)).toEqual(['Hello world', 'Second']);
-    expect(cues[1]?.start).toBe(3);
-  });
-
-  it('归属校验不匹配时抛错', () => {
-    expect(() =>
-      assertBilibiliOwnership({ data: { aid: 1, cid: 2 } }, { aid: 1, cid: 2 }),
-    ).not.toThrow();
-    expect(() =>
-      assertBilibiliOwnership({ data: { aid: 999, cid: 2 } }, { aid: 1, cid: 2 }),
-    ).toThrow(/归属校验失败/);
-    expect(() =>
-      assertBilibiliOwnership({ data: { prod: { aid: 3, cid: 4 } } }, { aid: 3, cid: 4 }),
-    ).not.toThrow();
-    expect(() => assertBilibiliOwnership({ data: {} }, { aid: 1, cid: 2 })).not.toThrow();
   });
 });
 

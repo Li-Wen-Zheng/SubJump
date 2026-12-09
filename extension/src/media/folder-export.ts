@@ -98,8 +98,13 @@ export async function exportOfflineVideoToFolder(
     const subtitleName = `${base}.srt`;
     const fileHandle = await directory.getFileHandle(subtitleName, { create: true });
     const writable = await fileHandle.createWritable();
-    await writable.write(cuesToSrt(record.cues));
-    await writable.close();
+    try {
+      await writable.write(cuesToSrt(record.cues));
+      await writable.close();
+    } catch (error) {
+      await writable.abort().catch(() => {});
+      throw error;
+    }
     files.push(subtitleName);
   }
 

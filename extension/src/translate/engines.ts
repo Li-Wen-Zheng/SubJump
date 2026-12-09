@@ -1,3 +1,4 @@
+import { languageBase } from '@subjump/core';
 import type { EngineConfigs } from '@/storage/settings';
 import type { RemoteEngineId } from '@/shared/protocol';
 
@@ -41,25 +42,124 @@ async function fetchChecked(url: string, init?: RequestInit): Promise<Response> 
   throw new EngineError(`翻译服务返回 HTTP ${response.status}`, 'network');
 }
 
-async function translateGoogle(texts: string[], source: string, target: string): Promise<string[]> {
-  const out: string[] = [];
-  for (const text of texts) {
-    const url = new URL('https://translate.googleapis.com/translate_a/single');
-    url.searchParams.set('client', 'gtx');
-    url.searchParams.set('sl', source);
-    url.searchParams.set('tl', target);
-    url.searchParams.set('dt', 't');
-    url.searchParams.set('q', text);
-    const response = await fetchChecked(url.toString(), { credentials: 'omit' });
-    const data = (await response.json()) as unknown;
-    const segments = Array.isArray(data) && Array.isArray(data[0]) ? (data[0] as unknown[]) : [];
-    const translated = segments
-      .map((segment) =>
-        Array.isArray(segment) && typeof segment[0] === 'string' ? segment[0] : '',
-      )
-      .join('');
-    out.push(translated);
+const GOOGLE_BATCH_MAX_ITEMS = 8;
+const GOOGLE_BATCH_MAX_CHARS = 1000;
+const GOOGLE_BATCH_DELAY_MS = 350;
+const GOOGLE_RATE_LIMIT_MESSAGE =
+  'Google 翻译触发限流/风控（302/429），请稍后再试、切换代理节点，或在设置页改用 Chrome 内置翻译或其他引擎';
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchGoogleSingle(text: string, source: string, target: string): Promise<string> {
+  const url = new URL('https://translate.googleapis.com/translate_a/single');
+  url.searchParams.set('client', 'gtx');
+  url.searchParams.set('sl', source.trim() || 'auto');
+  url.searchParams.set('tl', target);
+  url.searchParams.set('dt', 't');
+  url.searchParams.set('q', text);
+
+  let response: Response;
+  try {
+    response = await fetch(url.toString(), {
+      credentials: 'omit',
+      redirect: 'manual',
+    });
+  } catch (error) {
+    throw new EngineError(`网络请求失败：${(error as Error).message}`, 'network');
   }
+
+  if (
+    response.type === 'opaqueredirect' ||
+    (response.status >= 300 && response.status < 400) ||
+    response.status === 429 ||
+    response.url.includes('/sorry/')
+  ) {
+    throw new EngineError(GOOGLE_RATE_LIMIT_MESSAGE, 'rate-limit');
+  }
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403) {
+      throw new EngineError('翻译服务鉴权失败，请检查 Key 与权限', 'config');
+    }
+    throw new EngineError(`Google 翻译返回 HTTP ${response.status}`, 'network');
+  }
+
+  const raw = await response.text();
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    if (/sorry|unusual traffic|captcha/i.test(raw)) {
+      throw new EngineError(GOOGLE_RATE_LIMIT_MESSAGE, 'rate-limit');
+    }
+    throw new EngineError('Google 翻译返回了非预期响应，请稍后再试', 'network');
+  }
+
+  const segments = Array.isArray(data) && Array.isArray(data[0]) ? (data[0] as unknown[]) : [];
+  return segments
+    .map((segment) =>
+      Array.isArray(segment) && typeof segment[0] === 'string' ? segment[0] : '',
+    )
+    .join('');
+}
+
+function chunkGoogleTexts(texts: string[]): string[][] {
+  const chunks: string[][] = [];
+  let current: string[] = [];
+  let currentChars = 0;
+
+  for (const raw of texts) {
+    const normalizedLen = raw.replace(/\r?\n+/g, ' ').trim().length;
+    const nextChars = currentChars + (current.length > 0 ? 1 : 0) + normalizedLen;
+    if (
+      current.length > 0 &&
+      (current.length >= GOOGLE_BATCH_MAX_ITEMS || nextChars > GOOGLE_BATCH_MAX_CHARS)
+    ) {
+      chunks.push(current);
+      current = [];
+      currentChars = 0;
+    }
+    current.push(raw);
+    currentChars += (current.length > 1 ? 1 : 0) + normalizedLen;
+  }
+
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+async function translateGoogle(texts: string[], source: string, target: string): Promise<string[]> {
+  if (texts.length === 0) return [];
+  const chunks = chunkGoogleTexts(texts);
+  const out: string[] = [];
+
+  for (let c = 0; c < chunks.length; c += 1) {
+    if (c > 0) await sleepMs(GOOGLE_BATCH_DELAY_MS);
+    const chunk = chunks[c]!;
+    if (chunk.length === 1) {
+      out.push(await fetchGoogleSingle(chunk[0]!, source, target));
+      continue;
+    }
+
+    const normalized = chunk.map((text) => text.replace(/\r?\n+/g, ' ').trim());
+    const translatedBlock = await fetchGoogleSingle(normalized.join('\n'), source, target);
+    const lines = translatedBlock.split(/\r?\n/).map((line) => line.trim());
+
+    if (
+      lines.length === chunk.length &&
+      lines.every((line, idx) => !normalized[idx] || line.length > 0)
+    ) {
+      out.push(...lines);
+      continue;
+    }
+
+    // 罕见情况下 Google 合并或拆分了换行，安全回退为逐句翻译，避免译文错位
+    for (let i = 0; i < chunk.length; i += 1) {
+      if (i > 0) await sleepMs(250);
+      out.push(await fetchGoogleSingle(chunk[i]!, source, target));
+    }
+  }
+
   return out;
 }
 
@@ -79,7 +179,8 @@ async function translateDeepL(
   const endpoint = configs.deepl.pro ? 'https://api.deepl.com/v2/translate' : 'https://api-free.deepl.com/v2/translate';
   const body = new URLSearchParams();
   for (const text of texts) body.append('text', text);
-  body.set('source_lang', source.toUpperCase());
+  const sourceLang = languageBase(source).toUpperCase();
+  if (sourceLang) body.set('source_lang', sourceLang);
   body.set('target_lang', mapDeepLTarget(target));
   const response = await fetchChecked(endpoint, {
     method: 'POST',
@@ -128,7 +229,11 @@ function extractJsonArray(content: string): unknown {
   } catch {
     const match = /\[[\s\S]*\]/.exec(cleaned);
     if (!match) throw new EngineError('OpenAI 返回内容不是 JSON 数组', 'network');
-    return JSON.parse(match[0]);
+    try {
+      return JSON.parse(match[0]);
+    } catch {
+      throw new EngineError('OpenAI 返回的 JSON 数组格式无效', 'network');
+    }
   }
 }
 
@@ -227,9 +332,13 @@ async function translateCustom(
   let headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (config.headers.trim()) {
     try {
-      headers = JSON.parse(config.headers) as Record<string, string>;
+      const parsed = JSON.parse(config.headers) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('not object');
+      }
+      headers = parsed as Record<string, string>;
     } catch {
-      throw new EngineError('自定义 API 的请求头不是合法 JSON', 'config');
+      throw new EngineError('自定义 API 的请求头不是合法 JSON 对象', 'config');
     }
   }
   const out: string[] = [];
@@ -303,9 +412,10 @@ export function engineOrigin(engine: RemoteEngineId, configs: EngineConfigs): st
             : configs.custom.url;
       try {
         const url = new URL(raw);
+        if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
         return `${url.protocol}//${url.host}/*`;
       } catch {
-        return 'https://*/*';
+        return null;
       }
     }
     default:

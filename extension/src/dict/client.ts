@@ -1,9 +1,45 @@
-import { normalizeDictQuery, type DictLookupResult } from '@subjump/core';
+import {
+  createPhraseMatcher,
+  normalizeDictQuery,
+  type DictLookupResult,
+  type PhraseMatcher,
+} from '@subjump/core';
 import { browser } from 'wxt/browser';
 import type { BackgroundRequest, BackgroundResponse } from '@/shared/protocol';
 
 const CACHE_LIMIT = 240;
 const lookupCache = new Map<string, DictLookupResult>();
+let phraseMatcherCache: PhraseMatcher | null = null;
+let phraseMatcherPromise: Promise<PhraseMatcher | null> | null = null;
+
+export function getCachedPhraseMatcher(): PhraseMatcher | null {
+  return phraseMatcherCache;
+}
+
+export async function getPhraseMatcherClient(): Promise<PhraseMatcher | null> {
+  if (phraseMatcherCache) return phraseMatcherCache;
+  if (phraseMatcherPromise) return phraseMatcherPromise;
+
+  phraseMatcherPromise = (async () => {
+    try {
+      const response = (await browser.runtime.sendMessage({
+        type: 'subjump:dict-phrases',
+      } satisfies BackgroundRequest)) as BackgroundResponse | undefined;
+      if (response?.ok && Array.isArray(response.phrases) && response.phrases.length > 0) {
+        const matcher = createPhraseMatcher(response.phrases);
+        phraseMatcherCache = matcher;
+        return matcher;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  })().finally(() => {
+    phraseMatcherPromise = null;
+  });
+
+  return phraseMatcherPromise;
+}
 
 export async function lookupDictWordClient(rawWord: string): Promise<DictLookupResult> {
   const normalized = normalizeDictQuery(rawWord);

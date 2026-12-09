@@ -1,6 +1,25 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { Cue } from '@subjump/core';
+import type { OverlayBgMode, Settings, WordHighlightStyle } from '@/storage/settings';
 import { InteractiveCueWords } from './DictHoverCard';
+
+export const THEME_OPTIONS: ReadonlyArray<readonly [Settings['theme'], string]> = [
+  ['auto', '跟随系统'],
+  ['light', '浅色'],
+  ['dark', '深色'],
+];
+
+export const BG_MODE_OPTIONS: ReadonlyArray<readonly [OverlayBgMode, string]> = [
+  ['transparent', '纯透明'],
+  ['frosted', '轻磨砂'],
+  ['soft-pill', '柔暗底'],
+  ['gradient', '渐隐带'],
+];
+
+export const HIGHLIGHT_OPTIONS: ReadonlyArray<readonly [WordHighlightStyle, string]> = [
+  ['soft-tint', '柔蓝底块'],
+  ['underline', '蓝线底标'],
+];
 
 /** 在字幕文本中高亮搜索关键字。 */
 export function renderSearchHighlighted(
@@ -38,6 +57,7 @@ export function CueText({
   passedWordCount,
   searchQuery = '',
   hoverEnabled = false,
+  phraseUnderlineEnabled = false,
   onWordEnter,
   onWordLeave,
   wordClassNames,
@@ -49,7 +69,8 @@ export function CueText({
   passedWordCount: number;
   searchQuery?: string;
   hoverEnabled?: boolean;
-  onWordEnter?: (word: string, rect: DOMRect) => void;
+  phraseUnderlineEnabled?: boolean;
+  onWordEnter?: (word: string, rect: DOMRect, fallbackWord?: string) => void;
   onWordLeave?: () => void;
   wordClassNames?: { active: string; past: string; upcoming: string };
   markClassName?: string;
@@ -65,6 +86,7 @@ export function CueText({
       activeWordIndex={activeWordIndex}
       passedWordCount={passedWordCount}
       hoverEnabled={hoverEnabled}
+      phraseUnderlineEnabled={phraseUnderlineEnabled}
       onWordEnter={onWordEnter}
       onWordLeave={onWordLeave}
       wordClassNames={wordClassNames}

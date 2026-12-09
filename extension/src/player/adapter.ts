@@ -7,12 +7,6 @@ const VIDEO_SELECTORS: Record<Site, string[]> = {
     'ytd-player video',
     'video',
   ],
-  bilibili: [
-    '.bpx-player-video-wrap video',
-    '#bilibili-player video',
-    '.bilibili-player-video video',
-    'video',
-  ],
 };
 
 export function findVideoElement(site: Site): HTMLVideoElement | null {
@@ -42,12 +36,16 @@ export function waitForVideo(site: Site, timeoutMs = 20_000): Promise<HTMLVideoE
   });
 }
 
-/** DOM 播放器适配器：视频元素可能被站点替换，每次访问重新查找。 */
+/** DOM 播放器适配器：缓存已连接的视频元素，仅在站点替换 DOM 时重新查找。 */
 export class DomPlayerAdapter implements PlayerAdapter {
+  private cachedVideo: HTMLVideoElement | null = null;
+
   constructor(private readonly site: Site) {}
 
   getVideo(): HTMLVideoElement | null {
-    return findVideoElement(this.site);
+    if (this.cachedVideo?.isConnected) return this.cachedVideo;
+    this.cachedVideo = findVideoElement(this.site);
+    return this.cachedVideo;
   }
 
   getTime(): number {
@@ -55,7 +53,8 @@ export class DomPlayerAdapter implements PlayerAdapter {
   }
 
   getDuration(): number {
-    return this.getVideo()?.duration ?? 0;
+    const duration = this.getVideo()?.duration;
+    return typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? duration : 0;
   }
 
   isPaused(): boolean {
@@ -68,9 +67,10 @@ export class DomPlayerAdapter implements PlayerAdapter {
 
   seek(t: number): void {
     const video = this.getVideo();
-    if (!video) return;
-    const duration = Number.isFinite(video.duration) ? video.duration : t;
-    video.currentTime = Math.min(Math.max(0, t), Math.max(0, duration - 0.05));
+    if (!video || !Number.isFinite(t)) return;
+    const clamped = Math.max(0, t);
+    const hasDuration = Number.isFinite(video.duration) && video.duration > 0;
+    video.currentTime = hasDuration ? Math.min(clamped, Math.max(0, video.duration - 0.05)) : clamped;
   }
 
   play(): void {

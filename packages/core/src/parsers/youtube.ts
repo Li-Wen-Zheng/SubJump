@@ -156,17 +156,58 @@ export function normalizeYouTubeTimedTextUrl(
   return url.toString();
 }
 
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&apos;': "'",
+  '&nbsp;': ' ',
+};
+
 function decodeEntities(text: string): string {
-  const entities: Record<string, string> = {
-    '&amp;': '&',
-    '&lt;': '<',
-    '&gt;': '>',
-    '&quot;': '"',
-    '&#39;': "'",
-    '&apos;': "'",
-    '&nbsp;': ' ',
-  };
-  return text.replace(/&(?:amp|lt|gt|quot|#39|apos|nbsp);/g, (match) => entities[match] ?? match);
+  return text.replace(
+    /&(?:amp|lt|gt|quot|apos|nbsp|#(\d+)|#x([0-9a-fA-F]+));/g,
+    (match, dec?: string, hex?: string) => {
+      if (dec !== undefined || hex !== undefined) {
+        const codePoint = dec !== undefined ? Number.parseInt(dec, 10) : Number.parseInt(hex!, 16);
+        if (Number.isFinite(codePoint) && codePoint > 0 && codePoint <= 0x10ffff) {
+          return String.fromCodePoint(codePoint);
+        }
+        return match;
+      }
+      return NAMED_HTML_ENTITIES[match] ?? match;
+    },
+  );
+}
+
+interface RawTimedLine {
+  startMs: number;
+  durationMs: number;
+  text: string;
+  tokens?: TimedToken[];
+}
+
+function buildTimedCuesFromLines(lines: readonly RawTimedLine[]): Cue[] {
+  const cues: Cue[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    const next = lines[i + 1];
+    let endMs = line.startMs + (line.durationMs > 0 ? Math.min(line.durationMs, 15_000) : 1500);
+    if (next && (endMs > next.startMs || endMs <= line.startMs)) {
+      endMs = next.startMs;
+    }
+    if (endMs <= line.startMs) endMs = line.startMs + 1500;
+    const words = line.tokens ? tokensToWords(line.tokens, line.startMs, endMs) : undefined;
+    cues.push({
+      id: `c${cues.length}`,
+      start: line.startMs / 1000,
+      end: endMs / 1000,
+      text: line.text,
+      ...(words && words.length > 0 ? { words } : {}),
+    });
+  }
+  return normalizeCues(cues);
 }
 
 /**
@@ -189,12 +230,7 @@ export function parseYouTubeJson3(raw: string | unknown): Cue[] {
   const events = (payload as { events?: unknown } | null)?.events;
   if (!Array.isArray(events)) return [];
 
-  const lines: Array<{
-    startMs: number;
-    durationMs: number;
-    text: string;
-    tokens?: TimedToken[];
-  }> = [];
+  const lines: RawTimedLine[] = [];
   for (const item of events as RawJson3Event[]) {
     if (!item || typeof item !== 'object') continue;
     const segs = Array.isArray(item.segs) ? item.segs : [];
@@ -209,26 +245,7 @@ export function parseYouTubeJson3(raw: string | unknown): Cue[] {
     lines.push({ startMs, durationMs, text: cleaned, ...(tokens ? { tokens } : {}) });
   }
 
-  const cues: Cue[] = [];
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i]!;
-    const next = lines[i + 1];
-    let endMs = line.startMs + (line.durationMs > 0 ? Math.min(line.durationMs, 15_000) : 1500);
-    if (next) {
-      // 下一句开始即视为本句结束；同时修复超长 duration
-      if (endMs > next.startMs || endMs <= line.startMs) endMs = next.startMs;
-    }
-    if (endMs <= line.startMs) endMs = line.startMs + 1500;
-    const words = line.tokens ? tokensToWords(line.tokens, line.startMs, endMs) : undefined;
-    cues.push({
-      id: `c${cues.length}`,
-      start: line.startMs / 1000,
-      end: endMs / 1000,
-      text: line.text,
-      ...(words && words.length > 0 ? { words } : {}),
-    });
-  }
-  return normalizeCues(cues);
+  return buildTimedCuesFromLines(lines);
 }
 
 /** 解析 YouTube timedtext XML（fmt 未生效时的兜底，支持 text 与 srv3 p/s 词级时间戳）。 */
@@ -254,7 +271,7 @@ export function parseYouTubeXml(raw: string): Cue[] {
   if (cues.length > 0) return normalizeCues(cues);
 
   const pPattern = /<p\b([^>]*)>([\s\S]*?)<\/p>/g;
-  const pLines: Array<{ startMs: number; durationMs: number; text: string; tokens?: TimedToken[] }> = [];
+  const pLines: RawTimedLine[] = [];
   while ((match = pPattern.exec(raw)) !== null) {
     const attrs = match[1] ?? '';
     const body = match[2] ?? '';
@@ -290,22 +307,5 @@ export function parseYouTubeXml(raw: string): Cue[] {
     });
   }
 
-  for (let i = 0; i < pLines.length; i += 1) {
-    const line = pLines[i]!;
-    const next = pLines[i + 1];
-    let endMs = line.startMs + (line.durationMs > 0 ? Math.min(line.durationMs, 15_000) : 1500);
-    if (next && (endMs > next.startMs || endMs <= line.startMs)) {
-      endMs = next.startMs;
-    }
-    if (endMs <= line.startMs) endMs = line.startMs + 1500;
-    const words = line.tokens ? tokensToWords(line.tokens, line.startMs, endMs) : undefined;
-    cues.push({
-      id: `c${cues.length}`,
-      start: line.startMs / 1000,
-      end: endMs / 1000,
-      text: line.text,
-      ...(words && words.length > 0 ? { words } : {}),
-    });
-  }
-  return normalizeCues(cues);
+  return buildTimedCuesFromLines(pLines);
 }

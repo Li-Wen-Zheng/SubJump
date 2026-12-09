@@ -44,7 +44,7 @@ export function Overlay({
 }: {
   state: SubjumpUiState;
   actions: SubjumpActions;
-  onWordEnter: (word: string, rect: DOMRect) => void;
+  onWordEnter: (word: string, rect: DOMRect, fallbackWord?: string) => void;
   onWordLeave: () => void;
 }) {
   const cue = state.cues[state.currentIndex];
@@ -113,6 +113,7 @@ export function Overlay({
         activeWordIndex={state.activeWordIndex}
         passedWordCount={state.passedWordCount}
         hoverEnabled={state.hoverDictEnabled}
+        phraseUnderlineEnabled={state.phraseUnderlineEnabled}
         onWordEnter={onWordEnter}
         onWordLeave={onWordLeave}
       />

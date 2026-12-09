@@ -33,6 +33,21 @@ describe('TranslationCache', () => {
       translationCacheKey('deepl', 'en', 'zh-CN', 'hi'),
     );
   });
+
+  it('exportRecentEntries 在容量受限时保留最新而非最旧条目，并触发 onDirty', () => {
+    let dirtyCount = 0;
+    const cache = new TranslationCache({ maxEntries: 10, onDirty: () => (dirtyCount += 1) });
+    cache.set('google', 'en', 'zh-CN', 'first', '第一句译文');
+    cache.set('google', 'en', 'zh-CN', 'second', '第二句译文');
+    cache.set('google', 'en', 'zh-CN', 'third', '第三句译文');
+    expect(dirtyCount).toBe(3);
+
+    const kFirst = translationCacheKey('google', 'en', 'zh-CN', 'first');
+    const kThird = translationCacheKey('google', 'en', 'zh-CN', 'third');
+    const trimmed = cache.exportRecentEntries(kThird.length + '第三句译文'.length + 10, 10);
+    expect(trimmed[kThird]).toBe('第三句译文');
+    expect(trimmed[kFirst]).toBeUndefined();
+  });
 });
 
 describe('TranslationQueue', () => {
@@ -144,6 +159,81 @@ describe('TranslationQueue', () => {
     queue.enqueue([{ id: 'b', text: 'again' }]);
     await flush();
     expect(results).toEqual(['b']);
+    queue.dispose();
+  });
+
+  it('支持按优先级和字符上限批量合并翻译', async () => {
+    const batches: string[][] = [];
+    const results = new Map<string, string>();
+    const queue = new TranslationQueue({
+      concurrency: 1,
+      batchSize: 3,
+      maxBatchChars: 120,
+      translateBatch: async (texts) => {
+        batches.push(texts);
+        await flush();
+        return texts.map((t) => `译:${t}`);
+      },
+      onResult: (id, text) => results.set(id, text),
+    });
+
+    queue.enqueue([
+      { id: 'c', text: 'three', priority: 30 },
+      { id: 'a', text: 'one', priority: 10 },
+      { id: 'd', text: 'four', priority: 40 },
+      { id: 'b', text: 'two', priority: 20 },
+    ]);
+
+    while (queue.pendingCount > 0 || queue.activeCount > 0) await flush();
+    expect(batches).toEqual([['one', 'two', 'three'], ['four']]);
+    expect(results.get('a')).toBe('译:one');
+    expect(results.get('d')).toBe('译:four');
+    queue.dispose();
+  });
+
+  it('不可重试错误立即熔断并传递错误原因，resetBreaker 后可立即恢复', async () => {
+    let calls = 0;
+    const breakerErrors: Array<Error | undefined> = [];
+    const results: Array<[string, string]> = [];
+    let shouldFail = true;
+
+    const queue = new TranslationQueue({
+      concurrency: 1,
+      batchSize: 2,
+      maxRetries: 2,
+      retryDelaysMs: [0, 0],
+      breakerThreshold: 5,
+      breakerCooldownMs: 60_000,
+      sleep: async () => {},
+      translateBatch: async (texts) => {
+        calls += 1;
+        if (shouldFail) throw new Error('HTTP 429');
+        return texts.map((t) => `译:${t}`);
+      },
+      isRetryable: (err) => !err.message.includes('429'),
+      shouldTripBreakerImmediately: (err) => err.message.includes('429'),
+      onResult: (id, text) => results.push([id, text]),
+      onBreaker: (_until, err) => breakerErrors.push(err),
+    });
+
+    queue.enqueue([
+      { id: '1', text: 'a', priority: 1 },
+      { id: '2', text: 'b', priority: 2 },
+      { id: '3', text: 'c', priority: 3 },
+    ]);
+
+    while (queue.activeCount > 0) await flush();
+    expect(calls).toBe(1);
+    expect(queue.breakerActive).toBe(true);
+    expect(breakerErrors).toHaveLength(1);
+    expect(breakerErrors[0]?.message).toBe('HTTP 429');
+
+    shouldFail = false;
+    queue.resetBreaker();
+    expect(queue.breakerActive).toBe(false);
+    queue.enqueue([{ id: '1', text: 'a', priority: 1 }]);
+    while (queue.pendingCount > 0 || queue.activeCount > 0) await flush();
+    expect(results).toEqual([['1', '译:a']]);
     queue.dispose();
   });
 });

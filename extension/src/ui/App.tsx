@@ -2,7 +2,6 @@ import {
   memo,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -13,7 +12,7 @@ import {
 import { createPortal } from 'react-dom';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { DOWNLOAD_QUALITY_OPTIONS, type Cue, type DownloadQuality } from '@subjump/core';
-import type { WordHighlightStyle } from '@/storage/settings';
+import type { SidebarScrollEffect, WordHighlightStyle } from '@/storage/settings';
 import { compactShortcut, formatTime, nextPlaybackRate } from '@/shared/format';
 import type { SubjumpActions } from './actions';
 import { CueText, renderSearchHighlighted } from './controls';
@@ -39,12 +38,15 @@ import {
   VideoDownloadIcon,
 } from './icons';
 import { Overlay } from './Overlay';
+import { useSubtitleScrollMotion } from './scroll-motion';
 import { SettingsPopover } from './SettingsPopover';
 import type { Store, SubjumpUiState } from './state';
 import { useResolvedTheme } from './theme';
 
 interface CueRowProps {
   cue: Cue;
+  translation: string | undefined;
+  translating: Cue['translating'];
   virtualIndex: number;
   originalIndex: number;
   isCurrent: boolean;
@@ -53,20 +55,24 @@ interface CueRowProps {
   activeWordIndex: number;
   passedWordCount: number;
   wordHighlight: WordHighlightStyle;
+  showTeleprompterBar: boolean;
   translationEnabled: boolean;
   hoverDictEnabled: boolean;
+  phraseUnderlineEnabled: boolean;
   searchQuery: string;
   measureElement: (node: HTMLElement | null) => void;
   onJump: (index: number) => void;
   onToggleLoop: (index: number) => void;
   onRetryTranslation: (index: number) => void;
-  onWordEnter: (word: string, rect: DOMRect) => void;
+  onWordEnter: (word: string, rect: DOMRect, fallbackWord?: string) => void;
   onWordLeave: () => void;
 }
 
 /** 单条字幕行：使用 memo 隔离词级高亮更新，避免当前句跳词时重渲染整个可视列表。 */
 const CueRow = memo(function CueRow({
   cue,
+  translation,
+  translating,
   virtualIndex,
   originalIndex,
   isCurrent,
@@ -75,8 +81,10 @@ const CueRow = memo(function CueRow({
   activeWordIndex,
   passedWordCount,
   wordHighlight,
+  showTeleprompterBar,
   translationEnabled,
   hoverDictEnabled,
+  phraseUnderlineEnabled,
   searchQuery,
   measureElement,
   onJump,
@@ -97,7 +105,7 @@ const CueRow = memo(function CueRow({
   const handleCopy = (event: React.MouseEvent<HTMLButtonElement>): void => {
     event.stopPropagation();
     const content =
-      translationEnabled && cue.translation ? `${cue.text}\n${cue.translation}` : cue.text;
+      translationEnabled && translation ? `${cue.text}\n${translation}` : cue.text;
     void navigator.clipboard?.writeText(content).catch(() => {});
     setCopied(true);
     if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
@@ -152,6 +160,7 @@ const CueRow = memo(function CueRow({
           passedWordCount={passedWordCount}
           searchQuery={searchQuery}
           hoverEnabled={hoverDictEnabled}
+          phraseUnderlineEnabled={phraseUnderlineEnabled}
           onWordEnter={onWordEnter}
           onWordLeave={onWordLeave}
         />
@@ -159,25 +168,263 @@ const CueRow = memo(function CueRow({
       {translationEnabled ? (
         <div
           className={`sj-row-translation${
-            cue.translating === 'loading' ? ' is-loading' : ''
-          }${cue.translating === 'error' ? ' is-error' : ''}`}
+            translating === 'loading' ? ' is-loading' : ''
+          }${translating === 'error' ? ' is-error' : ''}`}
           onClick={(event) => {
-            if (cue.translating !== 'error') return;
+            if (translating !== 'error') return;
             event.stopPropagation();
             onRetryTranslation(originalIndex);
           }}
-          title={cue.translating === 'error' ? '点击重试翻译' : undefined}
+          title={translating === 'error' ? '点击重试翻译' : undefined}
         >
-          {cue.translation
+          {translation
             ? searchQuery.trim()
-              ? renderSearchHighlighted(cue.translation, searchQuery)
-              : cue.translation
-            : cue.translating === 'loading'
+              ? renderSearchHighlighted(translation, searchQuery)
+              : translation
+            : translating === 'loading'
               ? '翻译中…'
-              : cue.translating === 'error'
+              : translating === 'error'
                 ? '翻译失败，点击重试'
                 : ''}
         </div>
+      ) : null}
+      {showTeleprompterBar ? <div className="sj-tp-bar" aria-hidden="true" /> : null}
+    </div>
+  );
+});
+
+interface SidebarSubtitleListProps {
+  phase: SubjumpUiState['phase'];
+  autoSkipAds: boolean;
+  cuesEpoch: number;
+  translationRevision: number;
+  visibleRows: ReadonlyArray<{ cue: Cue; index: number }>;
+  currentIndex: number;
+  activeVisibleIndex: number;
+  activeCue: Cue | undefined;
+  activeWordIndex: number;
+  passedWordCount: number;
+  loopCueId: string | null;
+  wordHighlight: WordHighlightStyle;
+  scrollEffect: SidebarScrollEffect;
+  translationEnabled: boolean;
+  hoverDictEnabled: boolean;
+  phraseUnderlineEnabled: boolean;
+  searchQuery: string;
+  sidebarFontSize: number;
+  layoutSignature: string;
+  paused: boolean;
+  follow: boolean;
+  onPauseFollow: () => void;
+  onResumeFollow: () => void;
+  onJump: (index: number) => void;
+  onToggleLoop: (index: number) => void;
+  onRetryTranslation: (index: number) => void;
+  onToggleAutoSkipAds: () => void;
+  getPlaybackTime: () => number | null;
+  onWordEnter: (word: string, rect: DOMRect, fallbackWord?: string) => void;
+  onWordLeave: () => void;
+}
+
+/** 独立字幕流组件：隔离虚拟列表滚动与逐词更新，避免重渲染侧栏头部与底部控制坞。 */
+const SidebarSubtitleList = memo(function SidebarSubtitleList({
+  phase,
+  autoSkipAds,
+  cuesEpoch,
+  translationRevision: _translationRevision,
+  visibleRows,
+  currentIndex,
+  activeVisibleIndex,
+  activeCue,
+  activeWordIndex,
+  passedWordCount,
+  loopCueId,
+  wordHighlight,
+  scrollEffect,
+  translationEnabled,
+  hoverDictEnabled,
+  phraseUnderlineEnabled,
+  searchQuery,
+  sidebarFontSize,
+  layoutSignature,
+  paused,
+  follow,
+  onPauseFollow,
+  onResumeFollow,
+  onJump,
+  onToggleLoop,
+  onRetryTranslation,
+  onToggleAutoSkipAds,
+  getPlaybackTime,
+  onWordEnter,
+  onWordLeave,
+}: SidebarSubtitleListProps) {
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const innerRef = useRef<HTMLDivElement | null>(null);
+
+  const virtualizer = useVirtualizer({
+    count: visibleRows.length,
+    getScrollElement: () => listRef.current,
+    getItemKey: (index) => `${cuesEpoch}:${visibleRows[index]?.cue.id ?? index}`,
+    estimateSize: () => Math.max(64, sidebarFontSize * 4.3),
+    overscan: 14,
+    useFlushSync: false,
+  });
+
+  const virtualItems = virtualizer.getVirtualItems();
+  const firstVirtualItem = virtualItems[0];
+  const lastVirtualItem = virtualItems[virtualItems.length - 1];
+  const paddingTop = firstVirtualItem ? firstVirtualItem.start : 0;
+  const paddingBottom = lastVirtualItem
+    ? Math.max(0, virtualizer.getTotalSize() - lastVirtualItem.end)
+    : 0;
+  const activeRowMounted =
+    activeVisibleIndex >= 0 && virtualItems.some((item) => item.index === activeVisibleIndex);
+
+  const searching = Boolean(searchQuery.trim());
+  const { refs: motionRefs, absorbAndStop } = useSubtitleScrollMotion({
+    effect: scrollEffect,
+    listRef,
+    innerRef,
+    virtualizer,
+    activeVisibleIndex,
+    activeCue,
+    epochKey: cuesEpoch,
+    activeRowMounted,
+    rowCount: visibleRows.length,
+    follow,
+    paused,
+    searching,
+    rowSelector: '.sj-row',
+    progressBarSelector: '.sj-tp-bar',
+    getPlaybackTime,
+    layoutSignature,
+  });
+
+  const handleManualScrollIntent = useCallback((): void => {
+    absorbAndStop();
+    onPauseFollow();
+  }, [absorbAndStop, onPauseFollow]);
+
+  const isFollowing = follow && !searching;
+
+  return (
+    <div
+      className="sj-list-stage"
+      data-motion={scrollEffect}
+      data-following={isFollowing ? '1' : '0'}
+    >
+      {scrollEffect === 'stage' ? (
+        <div ref={motionRefs.stageWrapRef} className="sj-stage-lens-wrap" aria-hidden="true">
+          <div ref={motionRefs.stageBgRef} className="sj-stage-lens-bg" />
+          <div ref={motionRefs.stageTopRef} className="sj-stage-rail" />
+          <div ref={motionRefs.stageBotRef} className="sj-stage-rail" />
+          <div ref={motionRefs.stagePinRef} className="sj-stage-pin" />
+        </div>
+      ) : null}
+
+      {scrollEffect === 'deadzone' ? (
+        <div ref={motionRefs.dzWrapRef} className="sj-dz-wrap" aria-hidden="true">
+          <div ref={motionRefs.dzCapsuleRef} className="sj-dz-capsule" />
+          <div ref={motionRefs.dzBarRef} className="sj-dz-bar" />
+        </div>
+      ) : null}
+
+      <div
+        ref={listRef}
+        className="sj-list"
+        data-motion={scrollEffect}
+        data-following={isFollowing ? '1' : '0'}
+        onWheel={handleManualScrollIntent}
+        onTouchMove={handleManualScrollIntent}
+        onPointerDown={(event) => {
+          const el = event.currentTarget;
+          if (event.clientX - el.getBoundingClientRect().left > el.clientWidth - 14) {
+            handleManualScrollIntent();
+          }
+        }}
+        role="listbox"
+        aria-label="字幕列表"
+      >
+        {phase === 'ad' ? (
+          <div className="sj-empty">
+            <div>广告播放中</div>
+            <div className="sj-empty-sub">
+              {autoSkipAds ? '正在自动跳过广告，进入正片后将恢复字幕' : '进入正片后将自动检测字幕'}
+            </div>
+            <button type="button" className="sj-ad-toggle" onClick={onToggleAutoSkipAds}>
+              自动跳过广告：{autoSkipAds ? '已开启（点击关闭）' : '已关闭（点击开启）'}
+            </button>
+          </div>
+        ) : phase === 'captions-off' ? (
+          <div className="sj-empty">
+            <div>没有打开字幕</div>
+            <div className="sj-empty-sub">按 C 键或点击播放器字幕按钮打开字幕</div>
+          </div>
+        ) : visibleRows.length === 0 ? (
+          <div className="sj-empty">
+            {searching
+              ? '未找到匹配的字幕'
+              : phase === 'loading'
+                ? '正在读取字幕…'
+                : '暂无字幕'}
+          </div>
+        ) : (
+          <div
+            ref={innerRef}
+            className="sj-list-inner"
+            style={{ paddingTop, paddingBottom, position: 'relative' }}
+          >
+            {scrollEffect === 'expo' ? (
+              <>
+                <div ref={motionRefs.expoFillRef} className="sj-gpu-fill" aria-hidden="true" />
+                <div ref={motionRefs.expoBarRef} className="sj-gpu-bar" aria-hidden="true" />
+                <div ref={motionRefs.expoTopRef} className="sj-gpu-hairline" aria-hidden="true" />
+                <div ref={motionRefs.expoBotRef} className="sj-gpu-hairline" aria-hidden="true" />
+              </>
+            ) : null}
+            {virtualItems.map((item) => {
+              const entry = visibleRows[item.index];
+              if (!entry) return null;
+              const { cue, index: originalIndex } = entry;
+              const isCurrent = originalIndex === currentIndex;
+              const isPast = currentIndex >= 0 && originalIndex < currentIndex;
+              return (
+                <CueRow
+                  key={`${cuesEpoch}:${cue.id}`}
+                  cue={cue}
+                  translation={cue.translation}
+                  translating={cue.translating}
+                  virtualIndex={item.index}
+                  originalIndex={originalIndex}
+                  isCurrent={isCurrent}
+                  isPast={isPast}
+                  isLoop={loopCueId === cue.id}
+                  activeWordIndex={isCurrent ? activeWordIndex : -1}
+                  passedWordCount={isCurrent ? passedWordCount : 0}
+                  wordHighlight={wordHighlight}
+                  showTeleprompterBar={isCurrent && scrollEffect === 'teleprompter'}
+                  translationEnabled={translationEnabled}
+                  hoverDictEnabled={hoverDictEnabled}
+                  phraseUnderlineEnabled={phraseUnderlineEnabled}
+                  searchQuery={searchQuery}
+                  measureElement={virtualizer.measureElement}
+                  onJump={onJump}
+                  onToggleLoop={onToggleLoop}
+                  onRetryTranslation={onRetryTranslation}
+                  onWordEnter={onWordEnter}
+                  onWordLeave={onWordLeave}
+                />
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {!follow && !searching && visibleRows.length > 0 ? (
+        <button type="button" className="sj-follow" onClick={onResumeFollow}>
+          回到当前句
+        </button>
       ) : null}
     </div>
   );
@@ -191,10 +438,9 @@ function Sidebar({
 }: {
   state: SubjumpUiState;
   actions: SubjumpActions;
-  onWordEnter: (word: string, rect: DOMRect) => void;
+  onWordEnter: (word: string, rect: DOMRect, fallbackWord?: string) => void;
   onWordLeave: () => void;
 }) {
-  const listRef = useRef<HTMLDivElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const settingsBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -205,7 +451,18 @@ function Sidebar({
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [shortcutsExpanded, setShortcutsExpanded] = useState(false);
-  const dragRef = useRef<{ startX: number; startWidth: number; host: HTMLElement } | null>(null);
+  const dragRef = useRef<{
+    startX: number;
+    startWidth: number;
+    host: HTMLElement;
+    cleanup: () => void;
+  } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      dragRef.current?.cleanup();
+    };
+  }, []);
 
   useEffect(() => {
     widthRef.current = state.sidebarWidth;
@@ -223,8 +480,11 @@ function Sidebar({
     setCuesEpoch((epoch) => epoch + 1);
   }
 
+  const trimmedSearch = searchQuery.trim();
+  // 未搜索时不依赖 translationRevision，确保译文批量到达无需重建整份数组引用
+  const searchRev = trimmedSearch ? state.translationRevision : 0;
   const visibleRows = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
+    const query = trimmedSearch.toLowerCase();
     if (!query) return state.cues.map((cue, index) => ({ cue, index }));
     const matched: Array<{ cue: Cue; index: number }> = [];
     for (let i = 0; i < state.cues.length; i += 1) {
@@ -237,16 +497,7 @@ function Sidebar({
       }
     }
     return matched;
-  }, [state.cues, searchQuery]);
-
-  const virtualizer = useVirtualizer({
-    count: visibleRows.length,
-    getScrollElement: () => listRef.current,
-    getItemKey: (index) => `${cuesEpoch}:${visibleRows[index]?.cue.id ?? index}`,
-    estimateSize: () => Math.max(64, state.sidebarFontSize * 4.3),
-    overscan: 10,
-    useFlushSync: false,
-  });
+  }, [state.cues, trimmedSearch, searchRev]);
 
   const translatedCount = useMemo(
     () =>
@@ -254,70 +505,8 @@ function Sidebar({
         (count, cue) => (cue.translation || cue.translating === 'error' ? count + 1 : count),
         0,
       ),
-    [state.cues],
+    [state.cues, state.translationRevision],
   );
-
-  const virtualItems = virtualizer.getVirtualItems();
-  const firstVirtualItem = virtualItems[0];
-  const lastVirtualItem = virtualItems[virtualItems.length - 1];
-  const paddingTop = firstVirtualItem ? firstVirtualItem.start : 0;
-  const paddingBottom = lastVirtualItem
-    ? Math.max(0, virtualizer.getTotalSize() - lastVirtualItem.end)
-    : 0;
-
-  const [indicatorBox, setIndicatorBox] = useState<{ top: number; height: number } | null>(null);
-
-  useLayoutEffect(() => {
-    const listEl = listRef.current;
-    if (!listEl) {
-      setIndicatorBox(null);
-      return;
-    }
-    const rows = listEl.querySelectorAll<HTMLElement>('.sj-row');
-    for (const row of rows) {
-      const indexAttr = row.dataset.index;
-      if (indexAttr === undefined) continue;
-      const idx = Number(indexAttr);
-      const height = row.offsetHeight;
-      if (Number.isFinite(idx) && height > 0) {
-        const cached = virtualizer.measurementsCache[idx]?.size;
-        if (cached !== undefined && Math.abs(cached - height) >= 1) {
-          virtualizer.resizeItem(idx, height);
-        }
-      }
-    }
-
-    const activeRow = listEl.querySelector<HTMLElement>('.sj-row.is-current');
-    if (!activeRow) {
-      setIndicatorBox((prev) => (prev === null ? prev : null));
-      return;
-    }
-    const syncIndicator = (): void => {
-      const nextTop = activeRow.offsetTop;
-      const nextHeight = activeRow.offsetHeight;
-      setIndicatorBox((prev) =>
-        prev && prev.top === nextTop && prev.height === nextHeight
-          ? prev
-          : { top: nextTop, height: nextHeight },
-      );
-    };
-    syncIndicator();
-
-    if (typeof ResizeObserver !== 'function') return;
-    const ro = new ResizeObserver(syncIndicator);
-    ro.observe(activeRow);
-    return () => ro.disconnect();
-  }, [
-    state.currentIndex,
-    state.cues,
-    paddingTop,
-    visibleRows,
-    translatedCount,
-    state.translationEnabled,
-    state.sidebarFontSize,
-    width,
-    virtualizer,
-  ]);
 
   const activeVisibleIndex = useMemo(() => {
     if (state.currentIndex < 0) return -1;
@@ -327,56 +516,15 @@ function Sidebar({
     return visibleRows.findIndex((row) => row.index === state.currentIndex);
   }, [state.currentIndex, searchQuery, visibleRows]);
 
-  const [indicatorEpoch, setIndicatorEpoch] = useState(0);
-  const [prevIndicatorTarget, setPrevIndicatorTarget] = useState<{
-    cues: readonly Cue[];
-    index: number;
-  }>({ cues: state.cues, index: -1 });
+  const pauseFollow = useCallback((): void => {
+    setFollow((prev) => (prev ? false : prev));
+  }, []);
 
-  if (
-    prevIndicatorTarget.cues !== state.cues ||
-    prevIndicatorTarget.index !== activeVisibleIndex
-  ) {
-    const shouldReset =
-      prevIndicatorTarget.cues !== state.cues ||
-      prevIndicatorTarget.index < 0 ||
-      activeVisibleIndex < 0 ||
-      Math.abs(activeVisibleIndex - prevIndicatorTarget.index) > 15;
-    setPrevIndicatorTarget({ cues: state.cues, index: activeVisibleIndex });
-    if (shouldReset) {
-      setIndicatorEpoch((epoch) => epoch + 1);
-    }
-  }
+  const resumeFollow = useCallback((): void => {
+    setFollow(true);
+  }, []);
 
-  const prevScrollRef = useRef<{ cues: readonly Cue[]; index: number }>({
-    cues: state.cues,
-    index: -1,
-  });
-
-  useEffect(() => {
-    const prev = prevScrollRef.current;
-    const sameCues = prev.cues === state.cues;
-    const prevIndex = prev.index;
-    prevScrollRef.current = { cues: state.cues, index: state.currentIndex };
-
-    if (!follow || searchQuery.trim()) return;
-    if (state.currentIndex < 0 || state.currentIndex >= visibleRows.length) return;
-
-    const listEl = listRef.current;
-    const offsetInfo = virtualizer.getOffsetForIndex(state.currentIndex, 'center');
-    const distance =
-      listEl && offsetInfo ? Math.abs(offsetInfo[0] - listEl.scrollTop) : Infinity;
-    const shouldSmooth = sameCues && prevIndex >= 0 && distance <= 2400;
-
-    virtualizer.scrollToIndex(state.currentIndex, {
-      align: 'center',
-      behavior: shouldSmooth ? 'smooth' : 'auto',
-    });
-  }, [state.currentIndex, state.cues, follow, searchQuery, visibleRows.length, virtualizer]);
-
-  const pauseFollow = (): void => {
-    if (follow) setFollow(false);
-  };
+  const layoutSignature = `${state.sidebarFontSize}:${width}:${state.translationEnabled ? 1 : 0}:${translatedCount}`;
 
   const handleJump = useCallback(
     (index: number) => {
@@ -406,9 +554,9 @@ function Sidebar({
     event.preventDefault();
     const root = event.currentTarget.getRootNode();
     if (!(root instanceof ShadowRoot) || !(root.host instanceof HTMLElement)) return;
+    dragRef.current?.cleanup();
     const host = root.host;
     host.dataset.resizing = '1';
-    dragRef.current = { startX: event.clientX, startWidth: width, host };
 
     const onMove = (moveEvent: PointerEvent): void => {
       const drag = dragRef.current;
@@ -418,18 +566,22 @@ function Sidebar({
       setWidth(next);
       drag.host.style.width = `${next}px`;
     };
-    const onUp = (): void => {
-      const drag = dragRef.current;
-      dragRef.current = null;
+    const cleanup = (): void => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      if (drag) {
-        delete drag.host.dataset.resizing;
-        actions.setSidebarWidth(widthRef.current);
-      }
+      window.removeEventListener('pointercancel', onUp);
+      delete host.dataset.resizing;
+      dragRef.current = null;
     };
+    const onUp = (): void => {
+      if (!dragRef.current) return;
+      cleanup();
+      actions.setSidebarWidth(widthRef.current);
+    };
+    dragRef.current = { startX: event.clientX, startWidth: width, host, cleanup };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   const currentCue = state.cues[state.currentIndex];
@@ -671,96 +823,38 @@ function Sidebar({
         }}
       />
 
-      <div
-        ref={listRef}
-        className="sj-list"
-        onWheel={pauseFollow}
-        onTouchMove={pauseFollow}
-        onPointerDown={(event) => {
-          const el = event.currentTarget;
-          if (event.clientX - el.getBoundingClientRect().left > el.clientWidth - 14) {
-            pauseFollow();
-          }
-        }}
-        role="listbox"
-        aria-label="字幕列表"
-      >
-        {state.phase === 'ad' ? (
-          <div className="sj-empty">
-            <div>广告播放中</div>
-            <div className="sj-empty-sub">
-              {state.autoSkipAds
-                ? '正在自动跳过广告，进入正片后将恢复字幕'
-                : '进入正片后将自动检测字幕'}
-            </div>
-            <button type="button" className="sj-ad-toggle" onClick={actions.toggleAutoSkipAds}>
-              自动跳过广告：{state.autoSkipAds ? '已开启（点击关闭）' : '已关闭（点击开启）'}
-            </button>
-          </div>
-        ) : state.phase === 'captions-off' ? (
-          <div className="sj-empty">
-            <div>没有打开字幕</div>
-            <div className="sj-empty-sub">按 C 键或点击播放器字幕按钮打开字幕</div>
-          </div>
-        ) : visibleRows.length === 0 ? (
-          <div className="sj-empty">
-            {searchQuery.trim()
-              ? '未找到匹配的字幕'
-              : state.phase === 'loading'
-                ? '正在读取字幕…'
-                : '暂无字幕'}
-          </div>
-        ) : (
-          <div style={{ paddingTop, paddingBottom, position: 'relative' }}>
-            {indicatorBox ? (
-              <div
-                key={indicatorEpoch}
-                className="sj-active-indicator"
-                style={{
-                  height: `${indicatorBox.height}px`,
-                  transform: `translateY(${indicatorBox.top}px)`,
-                }}
-                aria-hidden="true"
-              />
-            ) : null}
-            {virtualItems.map((item) => {
-              const entry = visibleRows[item.index];
-              if (!entry) return null;
-              const { cue, index: originalIndex } = entry;
-              const isCurrent = originalIndex === state.currentIndex;
-              const isPast = state.currentIndex >= 0 && originalIndex < state.currentIndex;
-              return (
-                <CueRow
-                  key={`${cuesEpoch}:${cue.id}`}
-                  cue={cue}
-                  virtualIndex={item.index}
-                  originalIndex={originalIndex}
-                  isCurrent={isCurrent}
-                  isPast={isPast}
-                  isLoop={state.loopCueId === cue.id}
-                  activeWordIndex={isCurrent ? state.activeWordIndex : -1}
-                  passedWordCount={isCurrent ? state.passedWordCount : 0}
-                  wordHighlight={state.overlayWordHighlight}
-                  translationEnabled={state.translationEnabled}
-                  hoverDictEnabled={state.hoverDictEnabled}
-                  searchQuery={searchQuery}
-                  measureElement={virtualizer.measureElement}
-                  onJump={handleJump}
-                  onToggleLoop={handleToggleLoop}
-                  onRetryTranslation={handleRetryTranslation}
-                  onWordEnter={onWordEnter}
-                  onWordLeave={onWordLeave}
-                />
-              );
-            })}
-          </div>
-        )}
-        {!follow && !searchQuery.trim() ? (
-          <button type="button" className="sj-follow" onClick={() => setFollow(true)}>
-            回到当前句
-          </button>
-        ) : null}
-      </div>
+      <SidebarSubtitleList
+        phase={state.phase}
+        autoSkipAds={state.autoSkipAds}
+        cuesEpoch={cuesEpoch}
+        translationRevision={state.translationRevision}
+        visibleRows={visibleRows}
+        currentIndex={state.currentIndex}
+        activeVisibleIndex={activeVisibleIndex}
+        activeCue={currentCue}
+        activeWordIndex={state.activeWordIndex}
+        passedWordCount={state.passedWordCount}
+        loopCueId={state.loopCueId}
+        wordHighlight={state.overlayWordHighlight}
+        scrollEffect={state.sidebarScrollEffect}
+        translationEnabled={state.translationEnabled}
+        hoverDictEnabled={state.hoverDictEnabled}
+        phraseUnderlineEnabled={state.phraseUnderlineEnabled}
+        searchQuery={searchQuery}
+        sidebarFontSize={state.sidebarFontSize}
+        layoutSignature={layoutSignature}
+        paused={state.paused}
+        follow={follow}
+        onPauseFollow={pauseFollow}
+        onResumeFollow={resumeFollow}
+        onJump={handleJump}
+        onToggleLoop={handleToggleLoop}
+        onRetryTranslation={handleRetryTranslation}
+        onToggleAutoSkipAds={actions.toggleAutoSkipAds}
+        getPlaybackTime={actions.getPlaybackTime}
+        onWordEnter={onWordEnter}
+        onWordLeave={onWordLeave}
+      />
 
       <footer className="sj-dock">
         <div className="sj-dock-g">
@@ -911,12 +1005,10 @@ function Sidebar({
               <kbd className="sj-kbd">{compactShortcut(state.shortcuts.toggleSidebar)}</kbd>
               <span>侧栏</span>
             </span>
-            {state.site === 'youtube' ? (
-              <span className="sj-sc-item">
-                <kbd className="sj-kbd">C</kbd>
-                <span>原生字幕</span>
-              </span>
-            ) : null}
+            <span className="sj-sc-item">
+              <kbd className="sj-kbd">C</kbd>
+              <span>原生字幕</span>
+            </span>
           </div>
         ) : null}
       </div>
@@ -1034,6 +1126,7 @@ export function SubjumpApp({
             onCardEnter={hoverDict.handleCardEnter}
             onCardLeave={hoverDict.handleCardLeave}
             onReplayAudio={hoverDict.replayAudio}
+            onSwitchFallback={hoverDict.switchToFallback}
             onClose={hoverDict.close}
           />
         ) : null}

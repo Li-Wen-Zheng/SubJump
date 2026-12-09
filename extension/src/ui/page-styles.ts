@@ -600,6 +600,56 @@ body { margin: 0; background: var(--pg-bg); }
 .pg-stat-val { font-size: 17px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
 
 .pg-note { color: var(--pg-dim); font-size: 12px; margin-top: 6px; }
+.pg-effect-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.pg-effect-card {
+  appearance: none;
+  text-align: left;
+  padding: 10px 11px;
+  border-radius: 11px;
+  border: 1px solid var(--pg-border);
+  background: var(--pg-bg);
+  color: var(--pg-text);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: inherit;
+  transition:
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 150ms ease,
+    background-color 150ms ease,
+    box-shadow 160ms ease;
+}
+.pg-effect-card:hover {
+  border-color: var(--pg-accent);
+  box-shadow: 0 0 12px var(--pg-accent-soft);
+}
+.pg-effect-card:active { transform: scale(0.98); }
+.pg-effect-card.is-active {
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.16), rgba(96, 165, 250, 0.06));
+  border-color: var(--pg-accent);
+  box-shadow: 0 0 0 1px var(--pg-accent-soft), inset 0 1px 0 var(--pg-glass-highlight);
+}
+.pg-effect-card-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--pg-text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.pg-effect-card.is-active .pg-effect-card-title { color: var(--pg-accent); }
+.pg-effect-card-desc {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--pg-dim);
+}
 .pg-status { font-size: 12.5px; margin-top: 10px; }
 .pg-status.ok { color: var(--pg-ok); }
 .pg-status.error { color: var(--pg-danger); }

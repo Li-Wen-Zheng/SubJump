@@ -3,7 +3,7 @@
 返回总索引：[AGENTS.md](../../AGENTS.md) · UI 与页面见：[ui-and-pages.md](ui-and-pages.md)
 
 SubJump 基于 **WXT + Chrome MV3**，运行时分为三层隔离上下文：
-1. **MAIN world 内容脚本**：可访问页面原生 JS 对象（YouTube `ytInitialPlayerResponse` / `WebPoClient`、B 站 `__INITIAL_STATE__` / 字幕 Hook、Chrome 内置 `Translator`）。
+1. **MAIN world 内容脚本**：可访问页面原生 JS 对象（YouTube `ytInitialPlayerResponse` / `WebPoClient`、Chrome 内置 `Translator`）。
 2. **ISOLATED world 内容脚本**：控制字幕生命周期、快捷键、UI 挂载与状态管理，通过 `PageRpcClient`（`window.postMessage`）与 MAIN world 通信。
 3. **Background Service Worker**：代理跨域翻译请求、YouTube Innertube 流探测、离线视频分片流式写入 IndexedDB、离线英汉词典解压查询与 TTS 朗读。
 
@@ -16,8 +16,6 @@ SubJump 基于 **WXT + Chrome MV3**，运行时分为三层隔离上下文：
 | `background.ts` | Service Worker | 消息总线：翻译分发、离线库打开/查询、YouTube Innertube 流请求、离线视频长连接下载（`subjump:offline-download`）、词典查询与 `chrome.tts` 朗读 |
 | `youtube.content.ts` | ISOLATED | YouTube 视频页入口，实例化并启动 `SubjumpController('youtube')` |
 | `youtube-main.content.ts` | MAIN | 拦截 YouTube 字幕请求 URL、读取播放器音轨/字幕轨、获取音视频流候选、WebPoClient PO Token 铸造、广告跳过 |
-| `bilibili.content.ts` | ISOLATED | B 站视频页入口，实例化并启动 `SubjumpController('bilibili')` |
-| `bilibili-main.content.ts` | MAIN | 拦截 B 站字幕与播放信息、解析 `aid/bvid/cid/pages` |
 | `popup/` / `options/` / `library/` | 扩展页面 | 见 [ui-and-pages.md](ui-and-pages.md) |
 
 ---
@@ -40,8 +38,8 @@ SubJump 基于 **WXT + Chrome MV3**，运行时分为三层隔离上下文：
 | `main/builtin-translator.ts` | Chrome 138+ 内置 `Translator` API 封装与语言包可用性探测 |
 | `player/adapter.ts` | `<video>` 元素适配器：定位主视频、控制播放/暂停/跳转/倍速 |
 | `providers/youtube.ts` | YouTube 字幕 Provider：优先 Hook URL、支持 json3/xml 回退与轨切换 |
-| `providers/bilibili.ts` | B 站字幕 Provider：WBI 签名接口 + 页面 Hook 双路径获取字幕 |
-| `media/video-downloader.ts` | YouTube / B 站音视频流筛选、清晰度匹配、分片下载与经由 Background Port 落盘 IndexedDB，并在下载时预翻译字幕 |
+| `media/video-downloader.ts` | YouTube 音视频流三层调度（无 Cookie Innertube 直链 → 后台 SABR/UMP → 页面直链兜底）、清晰度匹配、分片下载与经由 Background Port 落盘 IndexedDB，并在下载时预翻译字幕 |
+| `media/sabr-downloader.ts` | 基于 `googlevideo` `SabrStream` 的后台 SABR/UMP 音视频并行拉流、画质/原声音轨筛选与 IndexedDB 分块直写 |
 | `media/folder-export.ts` | 基于 File System Access API 将离线视频+字幕直接写入用户指定文件夹 |
 | `translate/engines.ts` | 远程翻译引擎实现（Google / DeepL / Azure / OpenAI 兼容 / LibreTranslate / 自定义 HTTP）与动态 Origin 权限推导 |
 | `dict/service.ts` | Background 侧加载并解压 `public/dict/dict_v0.4.1.json.gz`，提供内存级查词 |

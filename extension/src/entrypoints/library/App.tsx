@@ -97,6 +97,7 @@ export function LibraryApp() {
   const [selectedId, setSelectedId] = useState<string | null>(() => readQueryId());
   const [searchQuery, setSearchQuery] = useState('');
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
 
   // 本地导入表单
@@ -155,7 +156,10 @@ export function LibraryApp() {
     void getExportFolderHandle()
       .then((handle) => setExportFolderHandle(handle))
       .catch(() => setExportFolderHandle(null));
-    void loadSettings().then((loaded) => setSettings(loaded));
+    void loadSettings().then((loaded) => {
+      setSettings(loaded);
+      setSettingsLoaded(true);
+    });
     const unwatch = watchSettings((next) => setSettings(next));
     const onPop = (): void => setSelectedId(readQueryId());
     window.addEventListener('popstate', onPop);
@@ -511,7 +515,7 @@ export function LibraryApp() {
         ) : null}
 
         {selectedId ? (
-          loadingMedia ? (
+          loadingMedia || !settingsLoaded ? (
             <div className="pg-card">正在从本地存储加载视频与字幕…</div>
           ) : !activeMedia ? (
             <div className="pg-card">
@@ -611,7 +615,7 @@ export function LibraryApp() {
               <div className="pg-card">
                 <p style={{ margin: 0 }}>
                   {records.length === 0
-                    ? '离线视频库为空。在 YouTube 或 B 站视频页点击「下载视频」即可将视频与字幕保存到本地，断网也能浏览与跳句。'
+                    ? '离线视频库为空。在 YouTube 视频页点击「下载视频」即可将视频与字幕保存到本地，断网也能浏览与跳句。'
                     : '未找到匹配的离线视频。'}
                 </p>
               </div>
@@ -696,6 +700,7 @@ export function LibraryApp() {
           onCardEnter={hoverDict.handleCardEnter}
           onCardLeave={hoverDict.handleCardLeave}
           onReplayAudio={hoverDict.replayAudio}
+          onSwitchFallback={hoverDict.switchToFallback}
           onClose={hoverDict.close}
         />
       ) : null}

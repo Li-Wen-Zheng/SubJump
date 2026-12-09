@@ -115,7 +115,7 @@ export function PopupApp() {
   };
 
   const ready = Boolean(status?.ready);
-  const supported = status?.site === 'youtube' || status?.site === 'bilibili';
+  const supported = status?.site === 'youtube';
 
   return (
     <div
@@ -255,7 +255,7 @@ export function PopupApp() {
           </div>
           {offlineVideos.length === 0 ? (
             <div className="pg-note" style={{ marginTop: 0 }}>
-              暂无离线视频；在 YouTube / B 站点击「下载视频」即可断网跳句学习。
+              暂无离线视频；在 YouTube 点击「下载视频」即可断网跳句学习。
             </div>
           ) : (
             <div className="pp-offline-list">

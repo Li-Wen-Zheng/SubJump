@@ -1,5 +1,10 @@
 import type { DownloadQuality } from '@subjump/core';
-import type { OverlayBgMode, Settings, WordHighlightStyle } from '@/storage/settings';
+import type {
+  OverlayBgMode,
+  Settings,
+  SidebarScrollEffect,
+  WordHighlightStyle,
+} from '@/storage/settings';
 
 export interface SubjumpActions {
   prev(): void;
@@ -16,6 +21,8 @@ export interface SubjumpActions {
   toggleSidebar(): void;
   setTheme(theme: Settings['theme']): void;
   setSidebarFontSize(size: number): void;
+  setSidebarScrollEffect(effect: SidebarScrollEffect): void;
+  getPlaybackTime(): number | null;
   setOverlayFontSize(size: number): void;
   setOverlayBgMode(mode: OverlayBgMode): void;
   setOverlayBgOpacity(opacity: number): void;
@@ -38,6 +45,7 @@ export interface SubjumpActions {
   setHoverDictEnabled(value: boolean): void;
   setHoverDictAutoPause(value: boolean): void;
   setHoverDictAutoPlay(value: boolean): void;
+  setPhraseUnderlineEnabled(value: boolean): void;
   setDownloadQuality(quality: DownloadQuality): void;
   pauseForHover(): boolean;
   resumeFromHover(): void;

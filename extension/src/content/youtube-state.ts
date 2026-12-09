@@ -14,12 +14,6 @@ const YOUTUBE_SKIP_SELECTORS = [
 
 const YOUTUBE_OVERLAY_CLOSE_SELECTORS = ['.ytp-ad-overlay-close-button'];
 
-const BILIBILI_SKIP_SELECTORS = [
-  '.bpx-player-ad-skip',
-  '.bilibili-player-video-ad-skip',
-  '.bpx-player-ad-skip-btn',
-];
-
 const SKIP_TEXT_RE = /^(?:跳过|跳过广告|skip(?:\s+ads?)?)$/i;
 
 function isClickableVisible(element: HTMLElement): boolean {
@@ -73,21 +67,30 @@ export function isYouTubeAdShowing(doc: Document = document): boolean {
 }
 
 /**
- * 尝试点击 YouTube 跳过广告按钮并关闭贴片横幅广告。
+ * 仅关闭贴片横幅广告（非视频广告时段使用，避免无谓扫描全部跳过按钮选择器）。
  */
-export function tryClickYouTubeAdSkip(doc: Document = document): {
-  clickedSkip: boolean;
-  closedOverlay: boolean;
-} {
+export function tryCloseYouTubeOverlayAd(doc: Document = document): boolean {
+  const scope = doc.getElementById('movie_player') ?? doc;
   let closedOverlay = false;
   for (const selector of YOUTUBE_OVERLAY_CLOSE_SELECTORS) {
-    const buttons = doc.querySelectorAll<HTMLElement>(selector);
+    const buttons = scope.querySelectorAll<HTMLElement>(selector);
     for (const button of buttons) {
       if (!isClickableVisible(button)) continue;
       clickElementLikeUser(button);
       closedOverlay = true;
     }
   }
+  return closedOverlay;
+}
+
+/**
+ * 尝试点击 YouTube 跳过广告按钮并关闭贴片横幅广告。
+ */
+export function tryClickYouTubeAdSkip(doc: Document = document): {
+  clickedSkip: boolean;
+  closedOverlay: boolean;
+} {
+  const closedOverlay = tryCloseYouTubeOverlayAd(doc);
 
   let clickedSkip = false;
   for (const selector of YOUTUBE_SKIP_SELECTORS) {
@@ -123,21 +126,6 @@ export function tryClickYouTubeAdSkip(doc: Document = document): {
   }
 
   return { clickedSkip, closedOverlay };
-}
-
-/**
- * 尝试点击 B 站播放器广告跳过按钮（如存在）。
- */
-export function tryClickBilibiliAdSkip(doc: Document = document): boolean {
-  for (const selector of BILIBILI_SKIP_SELECTORS) {
-    const buttons = doc.querySelectorAll<HTMLElement>(selector);
-    for (const button of buttons) {
-      if (!isClickableVisible(button)) continue;
-      clickElementLikeUser(button);
-      return true;
-    }
-  }
-  return false;
 }
 
 /**

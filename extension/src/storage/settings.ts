@@ -1,5 +1,22 @@
 import { browser } from 'wxt/browser';
-import { isDownloadQuality, type DownloadQuality, type Site, type TranslationEngineId } from '@subjump/core';
+import {
+  DEFAULT_SCROLL_EFFECT,
+  SIDEBAR_SCROLL_EFFECTS,
+  isDownloadQuality,
+  normalizeScrollEffect,
+  type DownloadQuality,
+  type ScrollEffectOption,
+  type SidebarScrollEffect,
+  type TranslationEngineId,
+} from '@subjump/core';
+
+export {
+  DEFAULT_SCROLL_EFFECT,
+  SIDEBAR_SCROLL_EFFECTS,
+  normalizeScrollEffect,
+  type ScrollEffectOption,
+  type SidebarScrollEffect,
+};
 
 export const SETTINGS_KEY = 'subjump.settings.v1';
 export const TRANSLATION_CACHE_KEY = 'subjump.translationCache.v1';
@@ -40,6 +57,7 @@ export interface Settings {
   sidebarEnabled: boolean;
   sidebarWidth: number;
   sidebarFontSize: number;
+  sidebarScrollEffect: SidebarScrollEffect;
   overlayFontSize: number;
   overlayBgMode: OverlayBgMode;
   overlayBgOpacity: number;
@@ -55,12 +73,13 @@ export interface Settings {
   sourceLanguage: string;
   engine: TranslationEngineId;
   engineConfigs: EngineConfigs;
-  shortcutPreset: 'bilibili-safe' | 'lr';
   shortcuts: ShortcutMap;
   rate15MigratedToV: boolean;
+  scrollEffectMigratedToDeadzone: boolean;
   hoverDictEnabled: boolean;
   hoverDictAutoPause: boolean;
   hoverDictAutoPlay: boolean;
+  phraseUnderlineEnabled: boolean;
   downloadQuality: DownloadQuality;
   theme: 'auto' | 'dark' | 'light';
 }
@@ -91,13 +110,12 @@ export const DEFAULT_SHORTCUTS: ShortcutMap = {
   toggleSidebar: 'Alt+Shift+KeyL',
 };
 
-export const BILIBILI_SAFE_NEXT = 'Alt+ArrowRight';
-
 export const DEFAULT_SETTINGS: Settings = {
   overlayEnabled: true,
   sidebarEnabled: true,
   sidebarWidth: 380,
   sidebarFontSize: 15,
+  sidebarScrollEffect: DEFAULT_SCROLL_EFFECT,
   overlayFontSize: 22,
   overlayBgMode: 'transparent',
   overlayBgOpacity: 28,
@@ -121,16 +139,17 @@ export const DEFAULT_SETTINGS: Settings = {
       url: '',
       method: 'POST',
       headers: '{"Content-Type":"application/json"}',
-      body: '{"text":{{text}},"from":"{{from}}","to":"{{to}}"}',
+      body: '{"text":"{{text}}","from":"{{from}}","to":"{{to}}"}',
       responsePath: 'data.translations[0].text',
     },
   },
-  shortcutPreset: 'bilibili-safe',
   shortcuts: { ...DEFAULT_SHORTCUTS },
   rate15MigratedToV: true,
+  scrollEffectMigratedToDeadzone: true,
   hoverDictEnabled: true,
   hoverDictAutoPause: true,
   hoverDictAutoPlay: true,
+  phraseUnderlineEnabled: true,
   downloadQuality: 'auto',
   theme: 'auto',
 };
@@ -182,7 +201,11 @@ function normalizeBgMode(mode: unknown): OverlayBgMode {
 }
 
 function normalizeSettings(raw: unknown): Settings {
-  const input = (raw && typeof raw === 'object' ? raw : {}) as Partial<Settings>;
+  const rawObj = (raw && typeof raw === 'object'
+    ? { ...(raw as Record<string, unknown>) }
+    : {}) as Record<string, unknown>;
+  delete rawObj.shortcutPreset;
+  const input = rawObj as Partial<Settings>;
   const configs = (input.engineConfigs ?? {}) as Partial<EngineConfigs>;
   const storedShortcuts = (input.shortcuts ?? {}) as Partial<Record<string, unknown>>;
   const shortcuts = {} as ShortcutMap;
@@ -194,11 +217,31 @@ function normalizeSettings(raw: unknown): Settings {
   if (input.rate15MigratedToV !== true && shortcuts.rate15 === 'KeyC') {
     shortcuts.rate15 = DEFAULT_SHORTCUTS.rate15;
   }
+  let sidebarScrollEffect = normalizeScrollEffect(input.sidebarScrollEffect);
+  if (input.scrollEffectMigratedToDeadzone !== true && input.sidebarScrollEffect === 'cascade') {
+    sidebarScrollEffect = DEFAULT_SCROLL_EFFECT;
+  }
+  const customConfig = { ...DEFAULT_SETTINGS.engineConfigs.custom, ...configs.custom };
+  // 修复历史默认模板中 {{text}} 缺少引号导致非合法 JSON 的缺陷
+  if (customConfig.body === '{"text":{{text}},"from":"{{from}}","to":"{{to}}"}') {
+    customConfig.body = DEFAULT_SETTINGS.engineConfigs.custom.body;
+  }
+  const sourceLanguage =
+    typeof input.sourceLanguage === 'string' && input.sourceLanguage.trim()
+      ? input.sourceLanguage.trim()
+      : DEFAULT_SETTINGS.sourceLanguage;
+  const targetLanguage =
+    typeof input.targetLanguage === 'string' && input.targetLanguage.trim()
+      ? input.targetLanguage.trim()
+      : DEFAULT_SETTINGS.targetLanguage;
   return {
     ...DEFAULT_SETTINGS,
     ...input,
+    overlayEnabled: input.overlayEnabled !== false,
+    sidebarEnabled: input.sidebarEnabled !== false,
     sidebarWidth: clampWidth(input.sidebarWidth),
     sidebarFontSize: clampSidebarFontSize(input.sidebarFontSize),
+    sidebarScrollEffect,
     overlayFontSize: clampFontSize(input.overlayFontSize),
     overlayBgMode: normalizeBgMode(input.overlayBgMode),
     overlayBgOpacity: clampOpacity(input.overlayBgOpacity),
@@ -207,18 +250,23 @@ function normalizeSettings(raw: unknown): Settings {
     overlayTranslationFirst: input.overlayTranslationFirst === true,
     overlayBlurTranslation: input.overlayBlurTranslation === true,
     mergeSentences: input.mergeSentences !== false,
+    autoPauseEnabled: input.autoPauseEnabled !== false,
     autoSkipAds: input.autoSkipAds !== false,
+    translationEnabled: input.translationEnabled !== false,
+    sourceLanguage,
+    targetLanguage,
     hoverDictEnabled: input.hoverDictEnabled !== false,
     hoverDictAutoPause: input.hoverDictAutoPause !== false,
     hoverDictAutoPlay: input.hoverDictAutoPlay !== false,
+    phraseUnderlineEnabled: input.phraseUnderlineEnabled !== false,
     downloadQuality: isDownloadQuality(input.downloadQuality)
       ? input.downloadQuality
       : DEFAULT_SETTINGS.downloadQuality,
     engine: (input.engine && input.engine in ENGINE_LABELS ? input.engine : DEFAULT_SETTINGS.engine) as TranslationEngineId,
     theme: input.theme === 'dark' || input.theme === 'light' ? input.theme : 'auto',
-    shortcutPreset: input.shortcutPreset === 'lr' ? 'lr' : 'bilibili-safe',
     shortcuts,
     rate15MigratedToV: true,
+    scrollEffectMigratedToDeadzone: true,
     engineConfigs: {
       deepl: { ...DEFAULT_SETTINGS.engineConfigs.deepl, ...configs.deepl },
       openai: { ...DEFAULT_SETTINGS.engineConfigs.openai, ...configs.openai },
@@ -227,7 +275,7 @@ function normalizeSettings(raw: unknown): Settings {
         ...DEFAULT_SETTINGS.engineConfigs.libretranslate,
         ...configs.libretranslate,
       },
-      custom: { ...DEFAULT_SETTINGS.engineConfigs.custom, ...configs.custom },
+      custom: customConfig,
     },
   };
 }
@@ -248,7 +296,7 @@ export async function saveSettings(settings: Settings): Promise<void> {
 export async function patchSettings(patch: Partial<Settings>): Promise<Settings> {
   const current = await loadSettings();
   const next = normalizeSettings({ ...current, ...patch });
-  await saveSettings(next);
+  await browser.storage.local.set({ [SETTINGS_KEY]: next });
   return next;
 }
 
@@ -266,17 +314,9 @@ export function watchSettings(callback: (settings: Settings) => void): () => voi
   return () => browser.storage.onChanged.removeListener(listener);
 }
 
-/** 计算站点实际生效的快捷键（B 站安全预设不占用 D）。 */
-export function resolveShortcuts(settings: Settings, site: Site): ShortcutMap {
-  const map = { ...settings.shortcuts };
-  if (
-    site === 'bilibili' &&
-    settings.shortcutPreset === 'bilibili-safe' &&
-    map.next === DEFAULT_SHORTCUTS.next
-  ) {
-    map.next = BILIBILI_SAFE_NEXT;
-  }
-  return map;
+/** 返回当前生效的快捷键映射副本。 */
+export function resolveShortcuts(settings: Settings): ShortcutMap {
+  return { ...settings.shortcuts };
 }
 
 /** 把 KeyboardEvent.code + 修饰键转成绑定字符串。 */

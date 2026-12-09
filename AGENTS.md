@@ -7,7 +7,7 @@
 ## 1. 本地 Chrome 扩展加载路径与打包规范（强制）
 
 - 用户本地 Chrome 实际加载的未打包扩展目录为：
-  `E:\SubJump\release\subjump-<version>-chrome`（当前版本 `0.2.1`，即 `E:\SubJump\release\subjump-0.2.1-chrome`）。
+  `E:\SubJump\release\subjump-<version>-chrome`（当前版本 `0.3.0`，即 `E:\SubJump\release\subjump-0.3.0-chrome`）。
 - **每次修改扩展源码或公共包（`packages/*`、`extension/*`）并需要用户测试/验收时，必须执行以下完整流程：**
   1. 运行 `npm.cmd run compile`（执行 `typecheck`、`test`、`build`）；
   2. 运行 `npm.cmd run zip`：生成 `release/subjump-<version>-chrome.zip` 与 `release/subjump-<version>-edge.zip`，并由 `scripts/zip.mjs` 自动清空并重新解压到 `release/subjump-<version>-chrome`；
@@ -32,7 +32,7 @@
 
 | 目录 / 模块 | 一句话职责 | 详细文件索引（按需读取） |
 | :--- | :--- | :--- |
-| `packages/core/` | 纯 TS 核心引擎：字幕解析、智能断句、CueIndex、句末暂停、翻译队列/缓存、WBI 签名、词典导出 | [核心与契约指南](docs/guide/core-and-contract.md) |
+| `packages/core/` | 纯 TS 核心引擎：字幕解析、智能断句、CueIndex、句末暂停、翻译队列/缓存、词典导出 | [核心与契约指南](docs/guide/core-and-contract.md) |
 | `packages/contract/` | 生态数据契约：学习包导出 schema（Zod）、跨扩展桥协议与测试样例 | [核心与契约指南](docs/guide/core-and-contract.md) |
 | `extension/src/`（运行时） | WXT MV3 扩展后台、MAIN/ISOLATED 内容脚本、站点 Provider、视频下载、翻译与离线词典服务 | [扩展运行时架构](docs/guide/extension-runtime.md) |
 | `extension/src/ui/` 与三大页面 | Shadow DOM 播放器字幕层 & 右侧字幕栏、Popup 弹窗、Options 设置页、Library 离线视频库 | [UI 与页面排版指南](docs/guide/ui-and-pages.md) |

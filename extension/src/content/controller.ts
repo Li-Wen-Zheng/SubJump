@@ -11,7 +11,6 @@ import {
   languageBase,
   mergeSentenceCues,
   parseSubtitleFile,
-  pickBilibiliTrack,
   pickTrack,
   sanitizeDownloadFilename,
   wordProgressAt,
@@ -34,11 +33,13 @@ import {
   ENGINE_LABELS,
   TRANSLATION_CACHE_KEY,
   loadSettings,
+  normalizeScrollEffect,
   patchSettings,
   resolveShortcuts,
   watchSettings,
   type OverlayBgMode,
   type Settings,
+  type SidebarScrollEffect,
   type WordHighlightStyle,
 } from '@/storage/settings';
 import { Store, createInitialState, type SubjumpUiState } from '@/ui/state';
@@ -48,8 +49,8 @@ import { bindShortcuts } from '@/content/shortcuts';
 import {
   getYouTubeCaptionState,
   isYouTubeAdShowing,
-  tryClickBilibiliAdSkip,
   tryClickYouTubeAdSkip,
+  tryCloseYouTubeOverlayAd,
 } from '@/content/youtube-state';
 import {
   PageRpcClient,
@@ -64,7 +65,6 @@ import {
 interface ExtendedProvider extends CaptionProvider {
   title?: string;
   notice?: string;
-  getCid?: () => string | undefined;
 }
 
 interface ControllerOptions {
@@ -75,6 +75,21 @@ interface ControllerOptions {
 }
 
 type BuiltinStatus = 'unknown' | 'ready' | 'needs-setup' | 'unavailable';
+type TranslateErrorCode = 'permission' | 'rate-limit' | 'config' | 'network';
+
+class TranslationRequestError extends Error {
+  constructor(
+    message: string,
+    readonly code: TranslateErrorCode,
+  ) {
+    super(message);
+    this.name = 'TranslationRequestError';
+  }
+}
+
+const GOOGLE_PACE_MS = 400;
+const TRANSLATE_BATCH_SIZE = 8;
+const TRANSLATE_BATCH_MAX_CHARS = 1000;
 
 const SHORT_ENGINE_LABELS: Record<string, string> = {
   google: 'Google',
@@ -87,6 +102,31 @@ const SHORT_ENGINE_LABELS: Record<string, string> = {
 };
 
 const TOAST_MS = 2600;
+
+function shortcutsEqual(a: Settings['shortcuts'], b: Settings['shortcuts']): boolean {
+  for (const key of Object.keys(a) as Array<keyof Settings['shortcuts']>) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException('已取消下载', 'AbortError'));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = (): void => {
+      window.clearTimeout(timer);
+      reject(new DOMException('已取消下载', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 /**
  * 页面内总控制器：provider + player + cue index + autopause + UI store。
@@ -125,7 +165,9 @@ export class SubjumpController implements SubjumpActions {
   private translatorSeq = 0;
 
   private cachePersistTimer: number | null = null;
-  private pendingCacheEntries: Record<string, string> | null = null;
+  private cacheDirty = false;
+  private translationFlushPending = false;
+  private pendingTranslationPatch: Partial<SubjumpUiState> | null = null;
 
   private toastId = 0;
   private toastTimer: number | null = null;
@@ -133,10 +175,10 @@ export class SubjumpController implements SubjumpActions {
   private loadToken = 0;
   private started = false;
   private disposed = false;
+  private lastHref = '';
   private lastLocationKey = '';
   private reloadTimer: number | null = null;
   private sidebarBeforeFullscreen: boolean | null = null;
-  private bilibiliHintShown = false;
   private permissionNoticeShown = false;
   private youtubeVideoIdLoaded: string | null = null;
   private youtubeTracksLoaded: readonly Track[] = [];
@@ -161,6 +203,7 @@ export class SubjumpController implements SubjumpActions {
         site: this.site,
         sidebarWidth: DEFAULT_SETTINGS.sidebarWidth,
         sidebarFontSize: DEFAULT_SETTINGS.sidebarFontSize,
+        sidebarScrollEffect: DEFAULT_SETTINGS.sidebarScrollEffect,
         overlayVisible: DEFAULT_SETTINGS.overlayEnabled,
         sidebarVisible: DEFAULT_SETTINGS.sidebarEnabled,
         overlayFontSize: DEFAULT_SETTINGS.overlayFontSize,
@@ -179,9 +222,10 @@ export class SubjumpController implements SubjumpActions {
         hoverDictEnabled: DEFAULT_SETTINGS.hoverDictEnabled,
         hoverDictAutoPause: DEFAULT_SETTINGS.hoverDictAutoPause,
         hoverDictAutoPlay: DEFAULT_SETTINGS.hoverDictAutoPlay,
+        phraseUnderlineEnabled: DEFAULT_SETTINGS.phraseUnderlineEnabled,
         downloadQuality: DEFAULT_SETTINGS.downloadQuality,
         theme: DEFAULT_SETTINGS.theme,
-        shortcuts: resolveShortcuts(DEFAULT_SETTINGS, this.site),
+        shortcuts: resolveShortcuts(DEFAULT_SETTINGS),
       }),
     );
     this.actions = this;
@@ -195,8 +239,41 @@ export class SubjumpController implements SubjumpActions {
     this.store.setState((state) => ({ ...patch, version: state.version + 1 }));
   }
 
-  private bump(): void {
-    this.store.setState((state) => ({ version: state.version + 1 }));
+  private bumpTranslations(patch?: Partial<SubjumpUiState>): void {
+    this.store.setState((state) => ({
+      ...patch,
+      translationRevision: state.translationRevision + 1,
+      version: state.version + 1,
+    }));
+  }
+
+  /** 将同批到达的译文更新合并为单次 Store 通知，避免每批 8 句触发 8 次全树重渲。 */
+  private scheduleTranslationFlush(patch?: Partial<SubjumpUiState>): void {
+    if (patch) {
+      this.pendingTranslationPatch = this.pendingTranslationPatch
+        ? { ...this.pendingTranslationPatch, ...patch }
+        : { ...patch };
+    }
+    if (this.translationFlushPending) return;
+    this.translationFlushPending = true;
+    queueMicrotask(() => {
+      this.translationFlushPending = false;
+      const mergedPatch = this.pendingTranslationPatch;
+      this.pendingTranslationPatch = null;
+      if (this.disposed) return;
+      this.bumpTranslations(mergedPatch ?? undefined);
+    });
+  }
+
+  /** 同步更新本地 settings、UI store，并异步持久化到 storage.local（消除同步读到旧 settings 的竞态）。 */
+  private applySettingPatch(
+    settingsPatch: Partial<Settings>,
+    uiPatch: Partial<SubjumpUiState> = settingsPatch as Partial<SubjumpUiState>,
+    persist = true,
+  ): void {
+    this.settings = { ...this.settings, ...settingsPatch };
+    if (Object.keys(uiPatch).length > 0) this.set(uiPatch);
+    if (persist) void patchSettings(settingsPatch);
   }
 
   async start(): Promise<void> {
@@ -211,8 +288,6 @@ export class SubjumpController implements SubjumpActions {
     this.bindGlobalEvents();
     await this.prepareTranslator();
     await this.loadVideo();
-
-    this.rafId = window.requestAnimationFrame(this.tickLoop);
   }
 
   private applySettingsSnapshot(): void {
@@ -220,6 +295,7 @@ export class SubjumpController implements SubjumpActions {
       overlayVisible: this.settings.overlayEnabled,
       sidebarVisible: this.settings.sidebarEnabled,
       sidebarFontSize: this.settings.sidebarFontSize,
+      sidebarScrollEffect: this.settings.sidebarScrollEffect,
       overlayFontSize: this.settings.overlayFontSize,
       overlayBgMode: this.settings.overlayBgMode,
       overlayBgOpacity: this.settings.overlayBgOpacity,
@@ -236,16 +312,16 @@ export class SubjumpController implements SubjumpActions {
       hoverDictEnabled: this.settings.hoverDictEnabled,
       hoverDictAutoPause: this.settings.hoverDictAutoPause,
       hoverDictAutoPlay: this.settings.hoverDictAutoPlay,
+      phraseUnderlineEnabled: this.settings.phraseUnderlineEnabled,
       downloadQuality: this.settings.downloadQuality,
       theme: this.settings.theme,
-      shortcuts: resolveShortcuts(this.settings, this.site),
+      shortcuts: resolveShortcuts(this.settings),
     });
   }
 
   private bindGlobalEvents(): void {
     this.unbindShortcuts = bindShortcuts({
-      site: this.site,
-      getMap: () => resolveShortcuts(this.settings, this.site),
+      getMap: () => resolveShortcuts(this.settings),
       handlers: {
         prev: this.prev,
         replay: this.replay,
@@ -273,7 +349,11 @@ export class SubjumpController implements SubjumpActions {
 
     const fullscreenHandler = (): void => this.syncFullscreen();
     document.addEventListener('fullscreenchange', fullscreenHandler);
-    this.cleanups.push(() => document.removeEventListener('fullscreenchange', fullscreenHandler));
+    document.addEventListener('webkitfullscreenchange', fullscreenHandler);
+    this.cleanups.push(() => {
+      document.removeEventListener('fullscreenchange', fullscreenHandler);
+      document.removeEventListener('webkitfullscreenchange', fullscreenHandler);
+    });
 
     const navHandler = (): void => this.maybeReloadForNavigation();
     window.addEventListener('popstate', navHandler);
@@ -283,12 +363,10 @@ export class SubjumpController implements SubjumpActions {
       window.removeEventListener('yt-navigate-finish', navHandler);
     });
 
+    this.lastHref = location.href;
     this.lastLocationKey = this.locationKey();
     const navInterval = window.setInterval(navHandler, 1200);
     this.cleanups.push(() => window.clearInterval(navInterval));
-
-    const fullscreenInterval = window.setInterval(() => this.syncFullscreen(), 800);
-    this.cleanups.push(() => window.clearInterval(fullscreenInterval));
   }
 
   private onRuntimeMessage = (
@@ -338,16 +416,18 @@ export class SubjumpController implements SubjumpActions {
       videoDownloadProgress: this.state.videoDownload?.progress ?? 0,
     };
     sendResponse(status);
-    return true;
+    return false;
   };
 
   private locationKey(): string {
     const url = new URL(location.href);
-    if (this.site === 'youtube') return `yt:${url.searchParams.get('v') ?? ''}`;
-    return `bi:${url.pathname}:${url.searchParams.get('p') ?? '1'}`;
+    return `yt:${url.searchParams.get('v') ?? ''}`;
   }
 
   private maybeReloadForNavigation(): void {
+    const href = location.href;
+    if (href === this.lastHref) return;
+    this.lastHref = href;
     const key = this.locationKey();
     if (key === this.lastLocationKey) return;
     this.lastLocationKey = key;
@@ -360,14 +440,9 @@ export class SubjumpController implements SubjumpActions {
 
   private contextFromLocation(): VideoContext | null {
     const url = new URL(location.href);
-    if (this.site === 'youtube') {
-      const videoId = url.searchParams.get('v');
-      if (!videoId || url.pathname !== '/watch') return null;
-      return { site: 'youtube', videoId, url: url.toString() };
-    }
-    const match = /^\/video\/(BV[0-9A-Za-z]+)/.exec(url.pathname);
-    if (!match) return null;
-    return { site: 'bilibili', videoId: match[1]!, url: url.toString() };
+    const videoId = url.searchParams.get('v');
+    if (!videoId || url.pathname !== '/watch') return null;
+    return { site: 'youtube', videoId, url: url.toString() };
   }
 
   private chooseTrack(tracks: readonly Track[]): Track | undefined {
@@ -380,8 +455,7 @@ export class SubjumpController implements SubjumpActions {
       ),
     ];
     const preferred = [this.settings.sourceLanguage, 'en', ...otherLanguages];
-    const picked =
-      this.site === 'youtube' ? pickTrack(tracks, preferred) : pickBilibiliTrack(tracks, preferred);
+    const picked = pickTrack(tracks, preferred);
     return picked ?? tracks[0];
   }
 
@@ -412,11 +486,14 @@ export class SubjumpController implements SubjumpActions {
     this.expectingHoverResume = false;
     stopSpeakingClient();
     this.autoPause.reset();
+    this.stopTickLoop();
     this.set({
       phase: 'loading',
+      title: '',
+      videoUrl: location.href,
       cues: [],
       cueCount: 0,
-      hasWordTimestamps: false,
+      translationRevision: 0,
       offlineSaved: false,
       videoDownload: null,
       currentIndex: -1,
@@ -438,43 +515,7 @@ export class SubjumpController implements SubjumpActions {
     this.context = ctx;
     void this.refreshOfflineSaved(ctx);
 
-    if (this.site === 'youtube') {
-      await this.loadYouTubeVideo(ctx, token);
-      return;
-    }
-
-    try {
-      const [video, tracks] = await Promise.all([
-        waitForVideo(this.site, 15_000),
-        this.provider.listTracks(ctx),
-      ]);
-      if (token !== this.loadToken) return;
-      if (!video) {
-        throw new SubJumpError('NO_VIDEO', '未找到视频播放器，请确认页面已加载完成');
-      }
-      this.bindVideo(video);
-      if (this.settings.autoSkipAds) tryClickBilibiliAdSkip();
-
-      const cid = this.provider.getCid?.();
-      if (cid) {
-        this.context.cid = cid;
-        ctx.cid = cid;
-        void this.refreshOfflineSaved(ctx);
-      }
-
-      const track = this.chooseTrack(tracks);
-      if (!track) throw new SubJumpError('NO_CAPTIONS', '没有可用的字幕轨');
-
-      const title = this.provider.title || document.title;
-      this.set({ tracks, trackId: track.id, title, videoUrl: location.href });
-
-      const cues = await this.provider.fetchCues(ctx, track);
-      if (token !== this.loadToken) return;
-      this.applyCues(cues, { tracks, trackId: track.id, title });
-    } catch (error) {
-      if (token !== this.loadToken) return;
-      this.showError(error);
-    }
+    await this.loadYouTubeVideo(ctx, token);
   }
 
   private async loadYouTubeVideo(ctx: VideoContext, token: number): Promise<void> {
@@ -577,7 +618,6 @@ export class SubjumpController implements SubjumpActions {
 
   private startYouTubeWatcher(): void {
     this.stopYouTubeWatcher();
-    if (this.site !== 'youtube') return;
 
     let debounceTimer: number | null = null;
     const scheduleSync = (): void => {
@@ -588,37 +628,47 @@ export class SubjumpController implements SubjumpActions {
       }, 80);
     };
 
-    const player = document.getElementById('movie_player');
-    let observer: MutationObserver | null = null;
-    if (player) {
-      observer = new MutationObserver(scheduleSync);
-      observer.observe(player, {
-        attributes: true,
-        attributeFilter: ['class', 'aria-pressed', 'disabled', 'aria-disabled', 'style'],
-        subtree: true,
-        childList: true,
-      });
-    }
+    let observedPlayer: HTMLElement | null = null;
+    let observedBtn: HTMLElement | null = null;
+    const playerObserver = new MutationObserver(scheduleSync);
+    const buttonObserver = new MutationObserver(scheduleSync);
 
-    const interval = window.setInterval(() => {
-      if (!observer) {
-        const currentPlayer = document.getElementById('movie_player');
-        if (currentPlayer) {
-          observer = new MutationObserver(scheduleSync);
-          observer.observe(currentPlayer, {
+    const attachObservers = (): void => {
+      const player = document.getElementById('movie_player');
+      if (player !== observedPlayer) {
+        playerObserver.disconnect();
+        observedPlayer = player;
+        // 仅监听播放器自身 class（广告状态切换），不监听 subtree 避免进度条与字幕更新风暴
+        if (player) {
+          playerObserver.observe(player, {
             attributes: true,
-            attributeFilter: ['class', 'aria-pressed', 'disabled', 'aria-disabled', 'style'],
-            subtree: true,
-            childList: true,
+            attributeFilter: ['class'],
           });
         }
       }
+      const btn = player?.querySelector<HTMLElement>('.ytp-subtitles-button') ?? null;
+      if (btn !== observedBtn) {
+        buttonObserver.disconnect();
+        observedBtn = btn;
+        if (btn) {
+          buttonObserver.observe(btn, {
+            attributes: true,
+            attributeFilter: ['aria-pressed', 'disabled', 'aria-disabled', 'style'],
+          });
+        }
+      }
+    };
+
+    attachObservers();
+    const interval = window.setInterval(() => {
+      attachObservers();
       this.syncYouTubePlayerState();
     }, 600);
 
     this.youtubeWatchCleanup = () => {
       if (debounceTimer !== null) window.clearTimeout(debounceTimer);
-      observer?.disconnect();
+      playerObserver.disconnect();
+      buttonObserver.disconnect();
       window.clearInterval(interval);
     };
   }
@@ -632,6 +682,7 @@ export class SubjumpController implements SubjumpActions {
     this.loadToken += 1;
     this.autoPause.reset();
     this.cancelLoop();
+    this.stopTickLoop();
     this.set({
       phase: 'ad',
       cues: [],
@@ -750,6 +801,7 @@ export class SubjumpController implements SubjumpActions {
     this.loadToken += 1;
     this.autoPause.reset();
     this.cancelLoop();
+    this.stopTickLoop();
     this.set({
       phase: 'captions-off',
       cues: [],
@@ -768,12 +820,10 @@ export class SubjumpController implements SubjumpActions {
     const currentIndex = this.index.highlightIndexAt(time);
     const activeCue = currentIndex >= 0 ? this.index.at(currentIndex) : undefined;
     const wordProgress = wordProgressAt(activeCue, time);
-    const hasWordTimestamps = this.index.cues.some((cue) => Boolean(cue.words && cue.words.length > 0));
     this.set({
       phase: 'ready',
       cues: this.index.cues,
       cueCount: this.index.length,
-      hasWordTimestamps,
       tracks: this.manualSubtitle ? [] : this.youtubeTracksLoaded,
       trackId: this.manualSubtitle ? null : this.youtubeTrackIdLoaded,
       title: this.youtubeTitleLoaded || this.state.title,
@@ -787,10 +837,17 @@ export class SubjumpController implements SubjumpActions {
     });
     this.autoPause.setEnabled(this.settings.autoPauseEnabled);
     if (this.settings.autoPauseEnabled) this.autoPause.arm(this.index, time);
+    this.syncTickLoop();
   }
 
   private syncYouTubePlayerState(): void {
-    if (this.disposed || this.site !== 'youtube' || !this.context) return;
+    if (this.disposed || !this.context) return;
+
+    const liveVideo = this.player.getVideo();
+    if (liveVideo && liveVideo !== this.video) {
+      this.bindVideo(liveVideo);
+      this.syncTickLoop();
+    }
 
     if (isYouTubeAdShowing()) {
       if (this.youtubeDeferredLoadTimer) {
@@ -809,7 +866,7 @@ export class SubjumpController implements SubjumpActions {
     this.stopAdSkipLoop();
     this.restorePreAdPlayback();
     if (this.settings.autoSkipAds) {
-      tryClickYouTubeAdSkip();
+      tryCloseYouTubeOverlayAd();
     }
 
     if (this.manualSubtitle && this.index) {
@@ -863,8 +920,7 @@ export class SubjumpController implements SubjumpActions {
     this.rawCues = cues;
     const merged = this.settings.mergeSentences ? mergeSentenceCues(cues) : cues;
     // 合并后兜底再清洗一次，覆盖滚动字幕与重复句（本地导入字幕保持原样）。
-    const prepared =
-      this.site === 'youtube' && !this.manualSubtitle ? dedupeRollingCues(merged) : merged;
+    const prepared = !this.manualSubtitle ? dedupeRollingCues(merged) : merged;
     const index = new CueIndex(prepared);
     if (index.length === 0) {
       throw new SubJumpError('NO_CAPTIONS', '字幕内容为空或格式无法识别');
@@ -887,14 +943,13 @@ export class SubjumpController implements SubjumpActions {
     const currentIndex = index.highlightIndexAt(time);
     const activeCue = currentIndex >= 0 ? index.at(currentIndex) : undefined;
     const wordProgress = wordProgressAt(activeCue, time);
-    const hasWordTimestamps = index.cues.some((cue) => Boolean(cue.words && cue.words.length > 0));
     const notice = extras.notice ?? this.provider.notice ?? null;
     this.set({
       ...extras,
       phase: 'ready',
       cues: index.cues,
       cueCount: index.length,
-      hasWordTimestamps,
+      translationRevision: 0,
       currentIndex,
       activeWordIndex: wordProgress.activeIndex,
       passedWordCount: wordProgress.passedCount,
@@ -907,6 +962,7 @@ export class SubjumpController implements SubjumpActions {
 
     this.autoPause.setEnabled(this.settings.autoPauseEnabled);
     if (this.settings.autoPauseEnabled) this.autoPause.arm(index, time);
+    this.syncTickLoop();
 
     if (this.settings.translationEnabled) {
       if (this.isTargetLanguageTrack()) {
@@ -916,7 +972,6 @@ export class SubjumpController implements SubjumpActions {
         this.prioritizeTranslations(currentIndex >= 0 ? currentIndex : 0);
       }
     }
-    this.maybeShowBilibiliHint();
   }
 
   private clearSameLanguageNotice(): void {
@@ -932,30 +987,14 @@ export class SubjumpController implements SubjumpActions {
     return languageBase(track.language) === languageBase(this.settings.targetLanguage);
   }
 
-  private maybeShowBilibiliHint(): void {
-    if (this.bilibiliHintShown || this.site !== 'bilibili') return;
-    if (this.settings.shortcutPreset !== 'bilibili-safe') return;
-    this.bilibiliHintShown = true;
-    window.setTimeout(
-      () =>
-        this.showToast(
-          'B 站默认用 Alt+→ 下一句（避免占用 D 弹幕键），可在设置中切回 LR 预设。',
-        ),
-      900,
-    );
-  }
-
   private showError(error: unknown): void {
     const info = describeError(error);
     const titles: Record<string, string> = {
       NO_VIDEO: '未找到播放器',
       NO_CAPTIONS: '没有可用字幕',
       FETCH_FAILED: '字幕加载失败',
-      LOGIN_REQUIRED: '需要登录 B 站',
       RATE_LIMITED: '请求过于频繁',
-      SIGN_FAILED: '接口签名失败',
       RISK_CONTROL: '被站点风控拦截',
-      OWNERSHIP_MISMATCH: '字幕归属校验失败',
       UNSUPPORTED: '暂不支持',
     };
     this.set({
@@ -991,8 +1030,9 @@ export class SubjumpController implements SubjumpActions {
         this.hoverPausedVideo = false;
       }
       this.autoPaused = false;
-      this.autoPause.onPlay(this.index, video.currentTime);
+      if (!this.loopCueId) this.autoPause.onPlay(this.index, video.currentTime);
       if (this.state.paused) this.set({ paused: false });
+      this.syncTickLoop();
     });
     add('pause', () => {
       if (this.state.phase !== 'ready') return;
@@ -1000,6 +1040,7 @@ export class SubjumpController implements SubjumpActions {
       this.autoPaused = false;
       this.autoPause.onPause(byAuto);
       if (!this.state.paused) this.set({ paused: true });
+      this.stopTickLoop();
     });
     add('seeking', () => {
       if (!this.index || this.state.phase !== 'ready') return;
@@ -1007,22 +1048,25 @@ export class SubjumpController implements SubjumpActions {
       if (this.pendingSeek && !video.seeking && Math.abs(video.currentTime - this.pendingSeek.cueStart) >= 0.15) {
         this.pendingSeek = null;
       }
-      this.autoPause.onSeek(this.index, time);
+      if (!this.loopCueId) this.autoPause.onSeek(this.index, time);
       this.runTick();
     });
     add('ratechange', () => {
       if (!this.index || this.state.phase !== 'ready') return;
-      this.autoPause.onRateChange(this.index, video.currentTime);
+      if (!this.loopCueId) this.autoPause.onRateChange(this.index, video.currentTime);
       if (this.state.playbackRate !== video.playbackRate) {
         this.set({ playbackRate: video.playbackRate });
       }
     });
     add('timeupdate', () => {
-      if (this.state.phase === 'ready') this.runTick();
+      if (this.state.phase !== 'ready') return;
+      if (!video.paused && !this.rafId) this.syncTickLoop();
+      this.runTick();
     });
     add('ended', () => {
       this.autoPause.reset();
       if (!this.state.paused) this.set({ paused: true });
+      this.stopTickLoop();
     });
   }
 
@@ -1031,10 +1075,36 @@ export class SubjumpController implements SubjumpActions {
     this.videoCleanups = [];
   }
 
+  private syncTickLoop(): void {
+    if (this.disposed || this.state.phase !== 'ready' || !this.index) {
+      this.stopTickLoop();
+      return;
+    }
+    const video = this.video ?? this.player.getVideo();
+    if (!video || (video.paused && !this.pendingSeek)) {
+      this.stopTickLoop();
+      return;
+    }
+    if (!this.rafId) {
+      this.rafId = window.requestAnimationFrame(this.tickLoop);
+    }
+  }
+
+  private stopTickLoop(): void {
+    if (this.rafId) {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+    }
+  }
+
   private tickLoop = (): void => {
-    if (this.disposed) return;
+    this.rafId = 0;
+    if (this.disposed || this.state.phase !== 'ready' || !this.index) return;
     this.runTick();
-    this.rafId = window.requestAnimationFrame(this.tickLoop);
+    const video = this.video ?? this.player.getVideo();
+    if (video && (!video.paused || this.pendingSeek) && !this.disposed && this.state.phase === 'ready') {
+      this.rafId = window.requestAnimationFrame(this.tickLoop);
+    }
   };
 
   private effectiveTime(video: HTMLVideoElement): number {
@@ -1097,9 +1167,8 @@ export class SubjumpController implements SubjumpActions {
       const loopCue = loopIndex === undefined ? undefined : this.index.at(loopIndex);
       if (loopCue && time >= loopCue.end - 0.03) {
         video.currentTime = loopCue.start + 0.01;
-        this.autoPause.onSeek(this.index, loopCue.start);
-        return;
       }
+      return;
     }
 
     if (this.settings.autoPauseEnabled && this.autoPause.tick(time)) {
@@ -1110,9 +1179,9 @@ export class SubjumpController implements SubjumpActions {
   }
 
   private syncFullscreen(): void {
-    const nativeFullscreen = document.fullscreenElement;
-    const webFullscreen = document.querySelector('[data-screen="full"]') !== null;
-    const isFullscreen = Boolean(nativeFullscreen) || webFullscreen;
+    const webkitFs = (document as unknown as { webkitFullscreenElement?: Element | null })
+      .webkitFullscreenElement;
+    const isFullscreen = Boolean(document.fullscreenElement ?? webkitFs);
 
     if (this.state.fullscreen === isFullscreen) return;
     if (isFullscreen) {
@@ -1134,6 +1203,9 @@ export class SubjumpController implements SubjumpActions {
     if (previous.overlayEnabled !== next.overlayEnabled) patch.overlayVisible = next.overlayEnabled;
     if (previous.sidebarEnabled !== next.sidebarEnabled) patch.sidebarVisible = next.sidebarEnabled;
     if (previous.sidebarFontSize !== next.sidebarFontSize) patch.sidebarFontSize = next.sidebarFontSize;
+    if (previous.sidebarScrollEffect !== next.sidebarScrollEffect) {
+      patch.sidebarScrollEffect = next.sidebarScrollEffect;
+    }
     if (previous.overlayFontSize !== next.overlayFontSize) patch.overlayFontSize = next.overlayFontSize;
     if (previous.overlayBgMode !== next.overlayBgMode) patch.overlayBgMode = next.overlayBgMode;
     if (previous.overlayBgOpacity !== next.overlayBgOpacity) patch.overlayBgOpacity = next.overlayBgOpacity;
@@ -1171,15 +1243,15 @@ export class SubjumpController implements SubjumpActions {
     if (previous.hoverDictAutoPlay !== next.hoverDictAutoPlay) {
       patch.hoverDictAutoPlay = next.hoverDictAutoPlay;
     }
+    if (previous.phraseUnderlineEnabled !== next.phraseUnderlineEnabled) {
+      patch.phraseUnderlineEnabled = next.phraseUnderlineEnabled;
+    }
     if (previous.downloadQuality !== next.downloadQuality) {
       patch.downloadQuality = next.downloadQuality;
     }
     if (previous.theme !== next.theme) patch.theme = next.theme;
-    if (
-      previous.shortcutPreset !== next.shortcutPreset ||
-      JSON.stringify(previous.shortcuts) !== JSON.stringify(next.shortcuts)
-    ) {
-      patch.shortcuts = resolveShortcuts(next, this.site);
+    if (!shortcutsEqual(previous.shortcuts, next.shortcuts)) {
+      patch.shortcuts = resolveShortcuts(next);
     }
     if (Object.keys(patch).length > 0) this.set(patch);
 
@@ -1194,7 +1266,7 @@ export class SubjumpController implements SubjumpActions {
       if (!next.autoSkipAds) {
         this.stopAdSkipLoop();
         this.restorePreAdPlayback();
-      } else if (this.site === 'youtube' && isYouTubeAdShowing()) {
+      } else if (isYouTubeAdShowing()) {
         this.performYouTubeAdSkip();
         this.startAdSkipLoop();
       }
@@ -1288,13 +1360,13 @@ export class SubjumpController implements SubjumpActions {
     }
     this.translationCache = new TranslationCache({
       maxEntries: 5000,
-      onPersist: (next) => this.scheduleCachePersist(next),
+      onDirty: () => this.scheduleCachePersist(),
     });
     this.translationCache.hydrate(entries);
   }
 
-  private scheduleCachePersist(entries: Record<string, string>): void {
-    this.pendingCacheEntries = this.trimCacheEntries(entries);
+  private scheduleCachePersist(): void {
+    this.cacheDirty = true;
     if (this.cachePersistTimer) return;
     this.cachePersistTimer = window.setTimeout(() => {
       this.cachePersistTimer = null;
@@ -1302,104 +1374,159 @@ export class SubjumpController implements SubjumpActions {
     }, 1500);
   }
 
-  private trimCacheEntries(entries: Record<string, string>): Record<string, string> {
-    const out: Record<string, string> = {};
-    let size = 0;
-    let count = 0;
-    for (const [key, value] of Object.entries(entries)) {
-      size += key.length + value.length + 6;
-      if (size > 2_000_000 || count >= 5000) break;
-      out[key] = value;
-      count += 1;
-    }
-    return out;
-  }
-
   private flushTranslationCache(): void {
     if (this.cachePersistTimer) {
       window.clearTimeout(this.cachePersistTimer);
       this.cachePersistTimer = null;
     }
-    const entries = this.pendingCacheEntries;
-    this.pendingCacheEntries = null;
-    if (!entries) return;
+    if (!this.cacheDirty || !this.translationCache) return;
+    this.cacheDirty = false;
+    const entries = this.translationCache.exportRecentEntries(2_000_000, 5000);
     void browser.storage.local
       .set({ [TRANSLATION_CACHE_KEY]: entries })
       .catch(() => {});
   }
 
   private createTranslationQueue(): TranslationQueue {
+    const isHardFailure = (error: Error): boolean =>
+      error instanceof TranslationRequestError &&
+      (error.code === 'rate-limit' || error.code === 'config' || error.code === 'permission');
+
     return new TranslationQueue({
-      concurrency: 3,
+      concurrency: 1,
+      batchSize: TRANSLATE_BATCH_SIZE,
+      maxBatchChars: TRANSLATE_BATCH_MAX_CHARS,
+      minIntervalMs: () => (this.effectiveEngine() === 'google' ? GOOGLE_PACE_MS : 0),
       maxRetries: 2,
       retryDelaysMs: [500, 2000],
-      breakerThreshold: 5,
+      breakerThreshold: 3,
       breakerCooldownMs: 30_000,
-      translate: (text) => this.translateText(text),
+      translateBatch: (texts) => this.translateBatch(texts),
+      isRetryable: (error) => !isHardFailure(error),
+      shouldTripBreakerImmediately: (error) => isHardFailure(error),
       onResult: (id, translated) => this.applyTranslation(id, translated),
       onError: (id, error) => {
         const index = this.cueById.get(id);
         const cue = index === undefined ? undefined : this.index?.at(index);
         if (cue) cue.translating = 'error';
-        this.set({ translationNotice: `翻译失败：${error.message}` });
+        this.scheduleTranslationFlush({ translationNotice: `翻译失败：${error.message}` });
       },
-      onBreaker: () => {
+      onBreaker: (_until, lastError) => {
         if (this.index) {
           for (const cue of this.index.cues) {
             if (cue.translating === 'loading') cue.translating = 'error';
           }
         }
-        this.set({
-          translationNotice: '翻译服务连续失败，已暂停 30 秒。点击失败的译文可重试。',
+        this.bumpTranslations({
+          translationNotice: this.formatBreakerNotice(lastError),
         });
       },
     });
   }
 
-  private async translateText(text: string): Promise<string> {
-    const engine = this.effectiveEngine();
-    const cache = this.translationCache?.get(
-      engine,
-      this.settings.sourceLanguage,
-      this.settings.targetLanguage,
-      text,
-    );
-    if (cache) return cache;
+  private formatBreakerNotice(lastError?: Error): string {
+    if (lastError instanceof TranslationRequestError) {
+      if (lastError.code === 'rate-limit') {
+        if (this.effectiveEngine() === 'google') {
+          return 'Google 翻译触发限流（302/429），已暂停 30 秒。可切换代理节点、点击失败译文重试，或在设置页改用 Chrome 内置翻译或其他引擎。';
+        }
+        return '翻译服务触发限流（429），已暂停 30 秒。点击失败的译文可重试。';
+      }
+      if (lastError.code === 'config' || lastError.code === 'permission') {
+        return `${lastError.message}。点击失败的译文可重试。`;
+      }
+      return `翻译服务连续失败（${lastError.message}），已暂停 30 秒。点击失败的译文可重试。`;
+    }
+    return '翻译服务连续失败，已暂停 30 秒。点击失败的译文可重试。';
+  }
 
+  private isFailureNotice(notice: string | null): boolean {
+    if (!notice) return false;
+    return (
+      !notice.includes('已跳过翻译') &&
+      !notice.includes('回退 Google')
+    );
+  }
+
+  private async translateBatch(texts: string[]): Promise<string[]> {
+    if (texts.length === 0) return [];
+    const engine = this.effectiveEngine();
+    const results = new Array<string>(texts.length);
+    const missingTexts: string[] = [];
+    const missingMap = new Map<string, number[]>();
+
+    for (let i = 0; i < texts.length; i += 1) {
+      const text = texts[i] ?? '';
+      const cached = this.translationCache?.get(
+        engine,
+        this.settings.sourceLanguage,
+        this.settings.targetLanguage,
+        text,
+      );
+      if (cached) {
+        results[i] = cached;
+        continue;
+      }
+      const indices = missingMap.get(text);
+      if (indices) {
+        indices.push(i);
+      } else {
+        missingMap.set(text, [i]);
+        missingTexts.push(text);
+      }
+    }
+
+    if (missingTexts.length === 0) return results;
+
+    let translatedMissing: string[];
     if (engine === 'chrome-builtin') {
       try {
-        const result = await this.rpc.call<string[]>('builtin.translate', {
-          texts: [text],
+        translatedMissing = await this.rpc.call<string[]>('builtin.translate', {
+          texts: missingTexts,
           source: this.settings.sourceLanguage,
           target: this.settings.targetLanguage,
         });
-        return result[0] ?? '';
       } catch {
         this.builtinStatus = 'unavailable';
         this.set({
           translationNotice: 'Chrome 内置翻译调用失败，已回退 Google。',
           engineLabel: this.engineLabel(),
         });
-        return this.translateText(text);
+        return this.translateBatch(texts);
       }
+    } else {
+      const request: BackgroundRequest = {
+        type: 'subjump:translate',
+        engine,
+        texts: missingTexts,
+        source: this.settings.sourceLanguage,
+        target: this.settings.targetLanguage,
+      };
+      const response = (await browser.runtime.sendMessage(request)) as
+        | BackgroundResponse
+        | undefined;
+      if (!response || !response.ok) {
+        if (response?.code === 'permission' && !this.permissionNoticeShown) {
+          this.permissionNoticeShown = true;
+          this.showToast('翻译服务未授权，请到 SubJump 设置页完成授权');
+        }
+        throw new TranslationRequestError(
+          response?.error || '翻译服务无响应',
+          response?.code ?? 'network',
+        );
+      }
+      translatedMissing = response.texts;
     }
 
-    const request: BackgroundRequest = {
-      type: 'subjump:translate',
-      engine,
-      texts: [text],
-      source: this.settings.sourceLanguage,
-      target: this.settings.targetLanguage,
-    };
-    const response = (await browser.runtime.sendMessage(request)) as BackgroundResponse | undefined;
-    if (!response || !response.ok) {
-      if (response?.code === 'permission' && !this.permissionNoticeShown) {
-        this.permissionNoticeShown = true;
-        this.showToast('翻译服务未授权，请到 SubJump 设置页完成授权');
+    for (let i = 0; i < missingTexts.length; i += 1) {
+      const sourceText = missingTexts[i]!;
+      const translated = translatedMissing[i] ?? '';
+      const targetIndices = missingMap.get(sourceText) ?? [];
+      for (const idx of targetIndices) {
+        results[idx] = translated;
       }
-      throw new Error(response?.error || '翻译服务无响应');
     }
-    return response.texts[0] ?? '';
+    return results;
   }
 
   /**
@@ -1436,8 +1563,24 @@ export class SubjumpController implements SubjumpActions {
     const total = pending.length;
     if (total === 0) return { failed: 0 };
 
-    const concurrency = 3;
-    let cursor = 0;
+    const chunks: Cue[][] = [];
+    let currentChunk: Cue[] = [];
+    let currentChars = 0;
+    for (const cue of pending) {
+      const nextChars = currentChars + (currentChunk.length > 0 ? 1 : 0) + cue.text.length;
+      if (
+        currentChunk.length > 0 &&
+        (currentChunk.length >= TRANSLATE_BATCH_SIZE || nextChars > TRANSLATE_BATCH_MAX_CHARS)
+      ) {
+        chunks.push(currentChunk);
+        currentChunk = [];
+        currentChars = 0;
+      }
+      currentChunk.push(cue);
+      currentChars += (currentChunk.length > 1 ? 1 : 0) + cue.text.length;
+    }
+    if (currentChunk.length > 0) chunks.push(currentChunk);
+
     let done = 0;
     let failed = 0;
     let consecutiveFailures = 0;
@@ -1446,54 +1589,67 @@ export class SubjumpController implements SubjumpActions {
 
     onProgress(0, total);
 
-    const translateCue = async (cue: Cue): Promise<void> => {
+    const isHardFailure = (error: unknown): boolean =>
+      error instanceof TranslationRequestError &&
+      (error.code === 'rate-limit' || error.code === 'config' || error.code === 'permission');
+
+    for (let c = 0; c < chunks.length && !breakerTripped; c += 1) {
+      if (signal.aborted) throw new DOMException('已取消下载', 'AbortError');
+      if (c > 0 && this.effectiveEngine() === 'google') {
+        await abortableSleep(GOOGLE_PACE_MS, signal);
+      }
+      const chunk = chunks[c]!;
       let lastError: Error | null = null;
+      let succeeded = false;
+
       for (let attempt = 0; attempt < 2; attempt += 1) {
         if (signal.aborted) throw new DOMException('已取消下载', 'AbortError');
         try {
-          const translated = await this.translateText(cue.text);
+          const translatedList = await this.translateBatch(chunk.map((item) => item.text));
           if (signal.aborted) throw new DOMException('已取消下载', 'AbortError');
-          if (!translated.trim()) throw new Error('翻译服务返回空结果');
-          cue.translation = translated;
-          delete cue.translating;
-          this.translationCache?.set(
-            this.effectiveEngine(),
-            this.settings.sourceLanguage,
-            this.settings.targetLanguage,
-            cue.text,
-            translated,
-          );
+          const activeEngine = this.effectiveEngine();
+          for (let i = 0; i < chunk.length; i += 1) {
+            const cue = chunk[i]!;
+            const translated = (translatedList[i] ?? '').trim();
+            if (translated) {
+              cue.translation = translated;
+              delete cue.translating;
+              this.translationCache?.set(
+                activeEngine,
+                this.settings.sourceLanguage,
+                this.settings.targetLanguage,
+                cue.text,
+                translated,
+              );
+            } else {
+              failed += 1;
+            }
+          }
           consecutiveFailures = 0;
-          return;
+          succeeded = true;
+          break;
         } catch (error) {
           if ((error as Error).name === 'AbortError') throw error;
           lastError = error as Error;
+          if (isHardFailure(error)) break;
           if (attempt === 0) {
-            await new Promise<void>((resolve) => window.setTimeout(resolve, 600));
+            await abortableSleep(600, signal);
           }
         }
       }
-      failed += 1;
-      lastErrorMessage = lastError?.message ?? '翻译失败';
-      consecutiveFailures += 1;
-      if (consecutiveFailures >= 3) breakerTripped = true;
-    };
 
-    const worker = async (): Promise<void> => {
-      while (!breakerTripped) {
-        if (signal.aborted) throw new DOMException('已取消下载', 'AbortError');
-        const cue = pending[cursor];
-        cursor += 1;
-        if (!cue) return;
-        await translateCue(cue);
-        done += 1;
-        onProgress(done, total);
+      if (!succeeded) {
+        failed += chunk.length;
+        lastErrorMessage = lastError?.message ?? '翻译失败';
+        consecutiveFailures += 1;
+        if (isHardFailure(lastError) || consecutiveFailures >= 3) {
+          breakerTripped = true;
+        }
       }
-    };
 
-    await Promise.all(
-      Array.from({ length: Math.min(concurrency, total) }, () => worker()),
-    );
+      done += chunk.length;
+      onProgress(done, total);
+    }
 
     if (breakerTripped) {
       failed = pending.filter((cue) => !cue.translation?.trim()).length;
@@ -1501,7 +1657,7 @@ export class SubjumpController implements SubjumpActions {
     for (const cue of pending) {
       if (cue.translating === 'loading') delete cue.translating;
     }
-    if (done > 0 || failed > 0) this.bump();
+    if (done > 0 || failed > 0) this.bumpTranslations();
     return { failed, ...(failed > 0 && lastErrorMessage ? { error: lastErrorMessage } : {}) };
   }
 
@@ -1519,7 +1675,11 @@ export class SubjumpController implements SubjumpActions {
       cue.text,
       translated,
     );
-    this.bump();
+    if (this.isFailureNotice(this.state.translationNotice)) {
+      this.scheduleTranslationFlush({ translationNotice: null });
+    } else {
+      this.scheduleTranslationFlush();
+    }
   }
 
   private prioritizeTranslations(center: number): void {
@@ -1527,6 +1687,7 @@ export class SubjumpController implements SubjumpActions {
     if (this.index.length === 0 || this.isTargetLanguageTrack()) return;
 
     const engine = this.effectiveEngine();
+    const breakerActive = this.queue.breakerActive;
     const cues = this.index.cues;
     const start = Math.max(0, center - 20);
     const end = Math.min(cues.length - 1, center + 20);
@@ -1550,13 +1711,14 @@ export class SubjumpController implements SubjumpActions {
         changed = true;
         continue;
       }
+      if (breakerActive) continue;
       cue.translating = 'loading';
       items.push({ id: cue.id, text: cue.text, priority: Math.abs(i - center) });
       changed = true;
     }
 
-    this.queue.enqueue(items);
-    if (changed) this.bump();
+    if (items.length > 0) this.queue.enqueue(items);
+    if (changed) this.bumpTranslations();
   }
 
   private clearLoadingTranslations(): void {
@@ -1568,7 +1730,7 @@ export class SubjumpController implements SubjumpActions {
         changed = true;
       }
     }
-    if (changed) this.bump();
+    if (changed) this.bumpTranslations();
   }
 
   private resetTranslations(): void {
@@ -1578,6 +1740,7 @@ export class SubjumpController implements SubjumpActions {
       delete cue.translation;
       delete cue.translating;
     }
+    this.bumpTranslations();
     this.prioritizeTranslations(this.state.currentIndex >= 0 ? this.state.currentIndex : 0);
   }
 
@@ -1595,7 +1758,7 @@ export class SubjumpController implements SubjumpActions {
     return index >= 0 ? this.index.at(index) : undefined;
   }
 
-  private seekToIndex(index: number, forcePlay = false): void {
+  private seekToIndex(index: number, forcePlay = false, forLoop = false): void {
     if (!this.index) return;
     const cue = this.index.at(index);
     const video = this.video ?? this.player.getVideo();
@@ -1612,7 +1775,8 @@ export class SubjumpController implements SubjumpActions {
       expiresAt: performance.now() + 600,
     };
     video.currentTime = targetTime;
-    this.autoPause.onSeek(this.index, cue.start);
+    if (forLoop) this.autoPause.reset();
+    else this.autoPause.onSeek(this.index, cue.start);
     if (forcePlay || !wasPaused) void video.play().catch(() => {});
     const wordProgress = wordProgressAt(cue, targetTime);
     this.set({
@@ -1620,6 +1784,7 @@ export class SubjumpController implements SubjumpActions {
       activeWordIndex: wordProgress.activeIndex,
       passedWordCount: wordProgress.passedCount,
     });
+    this.syncTickLoop();
     this.prioritizeTranslations(index);
   }
 
@@ -1693,31 +1858,18 @@ export class SubjumpController implements SubjumpActions {
     const enabled = !this.autoPause.isEnabled;
     const time = this.video?.currentTime ?? 0;
     this.autoPause.setEnabled(enabled);
-    if (enabled && this.index) this.autoPause.arm(this.index, time);
-    this.set({ autoPauseEnabled: enabled });
-    void patchSettings({ autoPauseEnabled: enabled });
+    if (enabled && this.index && !this.loopCueId) this.autoPause.arm(this.index, time);
+    this.applySettingPatch({ autoPauseEnabled: enabled });
     this.showToast(enabled ? '句末自动暂停：开' : '句末自动暂停：关');
   };
 
   toggleLoopCurrent = (): void => {
     if (this.state.phase !== 'ready') return;
-    const video = this.video ?? this.player.getVideo();
     const cue = this.currentCue();
-    if (!cue || !this.index || !video) return;
+    if (!cue || !this.index) return;
     const index = this.cueById.get(cue.id);
     if (index === undefined) return;
-    if (this.loopCueId === cue.id) {
-      this.cancelLoop();
-      this.autoPause.arm(this.index, video.currentTime);
-      this.showToast('已关闭单句循环');
-      return;
-    }
-    this.cancelLoop();
-    this.autoPause.reset();
-    this.seekToIndex(index, true);
-    this.loopCueId = cue.id;
-    this.set({ loopCueId: cue.id });
-    this.showToast('单句循环：按 R 关闭');
+    this.toggleLoopAt(index);
   };
 
   toggleLoopAt = (index: number): void => {
@@ -1726,12 +1878,14 @@ export class SubjumpController implements SubjumpActions {
     if (!cue) return;
     if (this.loopCueId === cue.id) {
       this.cancelLoop();
+      const video = this.video ?? this.player.getVideo();
+      if (this.settings.autoPauseEnabled && video) {
+        this.autoPause.arm(this.index, video.currentTime);
+      }
       this.showToast('已关闭单句循环');
       return;
     }
-    this.cancelLoop();
-    this.autoPause.reset();
-    this.seekToIndex(index, true);
+    this.seekToIndex(index, true, true);
     this.loopCueId = cue.id;
     this.set({ loopCueId: cue.id });
     this.showToast('单句循环：按 R 关闭');
@@ -1739,77 +1893,66 @@ export class SubjumpController implements SubjumpActions {
 
   toggleOverlay = (): void => {
     const visible = !this.state.overlayVisible;
-    this.set({ overlayVisible: visible });
-    void patchSettings({ overlayEnabled: visible });
+    this.applySettingPatch({ overlayEnabled: visible }, { overlayVisible: visible });
   };
 
   toggleSidebar = (): void => {
     const visible = !this.state.sidebarVisible;
-    this.set({ sidebarVisible: visible });
-    if (!this.state.fullscreen) void patchSettings({ sidebarEnabled: visible });
+    if (this.state.fullscreen) {
+      this.set({ sidebarVisible: visible });
+    } else {
+      this.applySettingPatch({ sidebarEnabled: visible }, { sidebarVisible: visible });
+    }
   };
 
   setTheme = (theme: Settings['theme']): void => {
-    this.settings = { ...this.settings, theme };
-    this.set({ theme });
-    void patchSettings({ theme });
+    this.applySettingPatch({ theme });
   };
 
   setSidebarFontSize = (size: number): void => {
-    const value = Math.min(24, Math.max(12, Math.round(size)));
-    this.settings = { ...this.settings, sidebarFontSize: value };
-    this.set({ sidebarFontSize: value });
-    void patchSettings({ sidebarFontSize: value });
+    this.applySettingPatch({ sidebarFontSize: Math.min(24, Math.max(12, Math.round(size))) });
+  };
+
+  setSidebarScrollEffect = (effect: SidebarScrollEffect): void => {
+    this.applySettingPatch({ sidebarScrollEffect: normalizeScrollEffect(effect) });
+  };
+
+  getPlaybackTime = (): number | null => {
+    const video = this.video ?? this.player.getVideo();
+    if (!video || !Number.isFinite(video.currentTime)) return null;
+    return video.currentTime;
   };
 
   setOverlayFontSize = (size: number): void => {
-    const value = Math.min(36, Math.max(14, Math.round(size)));
-    this.settings = { ...this.settings, overlayFontSize: value };
-    this.set({ overlayFontSize: value });
-    void patchSettings({ overlayFontSize: value });
+    this.applySettingPatch({ overlayFontSize: Math.min(36, Math.max(14, Math.round(size))) });
   };
 
   setOverlayBgMode = (mode: OverlayBgMode): void => {
-    this.settings = { ...this.settings, overlayBgMode: mode };
-    this.set({ overlayBgMode: mode });
-    void patchSettings({ overlayBgMode: mode });
+    this.applySettingPatch({ overlayBgMode: mode });
   };
 
   setOverlayBgOpacity = (opacity: number): void => {
-    const value = Math.min(85, Math.max(0, Math.round(opacity)));
-    this.settings = { ...this.settings, overlayBgOpacity: value };
-    this.set({ overlayBgOpacity: value });
-    void patchSettings({ overlayBgOpacity: value });
+    this.applySettingPatch({ overlayBgOpacity: Math.min(85, Math.max(0, Math.round(opacity))) });
   };
 
   setOverlayWordHighlight = (style: WordHighlightStyle): void => {
-    this.settings = { ...this.settings, overlayWordHighlight: style };
-    this.set({ overlayWordHighlight: style });
-    void patchSettings({ overlayWordHighlight: style });
+    this.applySettingPatch({ overlayWordHighlight: style });
   };
 
   setOverlayShowTranslation = (value: boolean): void => {
-    this.settings = { ...this.settings, overlayShowTranslation: value };
-    this.set({ overlayShowTranslation: value });
-    void patchSettings({ overlayShowTranslation: value });
+    this.applySettingPatch({ overlayShowTranslation: value });
   };
 
   setOverlayTranslationFirst = (value: boolean): void => {
-    this.settings = { ...this.settings, overlayTranslationFirst: value };
-    this.set({ overlayTranslationFirst: value });
-    void patchSettings({ overlayTranslationFirst: value });
+    this.applySettingPatch({ overlayTranslationFirst: value });
   };
 
   setOverlayBlurTranslation = (value: boolean): void => {
-    this.settings = { ...this.settings, overlayBlurTranslation: value };
-    this.set({ overlayBlurTranslation: value });
-    void patchSettings({ overlayBlurTranslation: value });
+    this.applySettingPatch({ overlayBlurTranslation: value });
   };
 
   setMergeSentences = (value: boolean): void => {
-    this.settings = { ...this.settings, mergeSentences: value };
-    this.set({ mergeSentences: value });
-    void patchSettings({ mergeSentences: value });
+    this.applySettingPatch({ mergeSentences: value });
     if (this.rawCues.length > 0 && this.state.phase === 'ready') {
       this.reapplyCuesForMergeToggle();
     }
@@ -1818,8 +1961,7 @@ export class SubjumpController implements SubjumpActions {
 
   toggleTranslation = (): void => {
     const enabled = !this.settings.translationEnabled;
-    this.set({ translationEnabled: enabled });
-    void patchSettings({ translationEnabled: enabled });
+    this.applySettingPatch({ translationEnabled: enabled });
     if (enabled) {
       if (this.isTargetLanguageTrack()) {
         this.set({ translationNotice: '当前字幕语言与目标语言相同，已跳过翻译。' });
@@ -1838,8 +1980,21 @@ export class SubjumpController implements SubjumpActions {
     if (!this.index) return;
     const cue = this.index.at(index);
     if (!cue) return;
+    this.queue?.resetBreaker();
+    const cues = this.index.cues;
+    const start = Math.max(0, index - 20);
+    const end = Math.min(cues.length - 1, index + 20);
+    for (let i = start; i <= end; i += 1) {
+      const target = cues[i];
+      if (target && target.translating === 'error') {
+        delete target.translating;
+      }
+    }
     delete cue.translation;
     delete cue.translating;
+    if (this.isFailureNotice(this.state.translationNotice)) {
+      this.set({ translationNotice: null });
+    }
     this.prioritizeTranslations(index);
     this.showToast('正在重试翻译');
   };
@@ -1886,7 +2041,7 @@ export class SubjumpController implements SubjumpActions {
       trackId,
       cues: [],
       cueCount: 0,
-      hasWordTimestamps: false,
+      translationRevision: 0,
       currentIndex: -1,
       activeWordIndex: -1,
       passedWordCount: 0,
@@ -1901,53 +2056,45 @@ export class SubjumpController implements SubjumpActions {
       this.applyCues(cues, { trackId });
     } catch (error) {
       if (token !== this.loadToken) return;
-      if (this.site === 'youtube') {
-        if (isYouTubeAdShowing()) {
-          this.enterYouTubeAdState();
-          return;
-        }
-        if (getYouTubeCaptionState() !== 'on' && !this.manualSubtitle) {
-          this.enterYouTubeCaptionsOffState();
-          return;
-        }
+      if (isYouTubeAdShowing()) {
+        this.enterYouTubeAdState();
+        return;
+      }
+      if (getYouTubeCaptionState() !== 'on' && !this.manualSubtitle) {
+        this.enterYouTubeCaptionsOffState();
+        return;
       }
       this.showError(error);
     }
   };
 
   setSidebarWidth = (width: number): void => {
-    const clamped = Math.min(600, Math.max(280, Math.round(width)));
-    this.set({ sidebarWidth: clamped });
-    void patchSettings({ sidebarWidth: clamped });
+    this.applySettingPatch({ sidebarWidth: Math.min(600, Math.max(280, Math.round(width))) });
   };
 
   setDownloadQuality = (quality: DownloadQuality): void => {
-    this.settings = { ...this.settings, downloadQuality: quality };
-    this.set({ downloadQuality: quality });
-    void patchSettings({ downloadQuality: quality });
+    this.applySettingPatch({ downloadQuality: quality });
   };
 
   setHoverDictEnabled = (value: boolean): void => {
-    this.settings = { ...this.settings, hoverDictEnabled: value };
-    this.set({ hoverDictEnabled: value });
+    this.applySettingPatch({ hoverDictEnabled: value });
     if (!value) {
       this.hoverPausedVideo = false;
       stopSpeakingClient();
     }
-    void patchSettings({ hoverDictEnabled: value });
   };
 
   setHoverDictAutoPause = (value: boolean): void => {
-    this.settings = { ...this.settings, hoverDictAutoPause: value };
-    this.set({ hoverDictAutoPause: value });
+    this.applySettingPatch({ hoverDictAutoPause: value });
     if (!value) this.hoverPausedVideo = false;
-    void patchSettings({ hoverDictAutoPause: value });
+  };
+
+  setPhraseUnderlineEnabled = (value: boolean): void => {
+    this.applySettingPatch({ phraseUnderlineEnabled: value });
   };
 
   setHoverDictAutoPlay = (value: boolean): void => {
-    this.settings = { ...this.settings, hoverDictAutoPlay: value };
-    this.set({ hoverDictAutoPlay: value });
-    void patchSettings({ hoverDictAutoPlay: value });
+    this.applySettingPatch({ hoverDictAutoPlay: value });
   };
 
   pauseForHover = (): boolean => {
@@ -1980,17 +2127,13 @@ export class SubjumpController implements SubjumpActions {
 
   toggleAutoSkipAds = (): void => {
     const enabled = !this.settings.autoSkipAds;
-    this.settings = { ...this.settings, autoSkipAds: enabled };
-    this.set({ autoSkipAds: enabled });
-    void patchSettings({ autoSkipAds: enabled });
+    this.applySettingPatch({ autoSkipAds: enabled });
     if (!enabled) {
       this.stopAdSkipLoop();
       this.restorePreAdPlayback();
-    } else if (this.site === 'youtube' && isYouTubeAdShowing()) {
+    } else if (isYouTubeAdShowing()) {
       this.performYouTubeAdSkip();
       this.startAdSkipLoop();
-    } else if (this.site === 'bilibili') {
-      tryClickBilibiliAdSkip();
     }
     this.showToast(enabled ? '自动跳过广告：开' : '自动跳过广告：关');
   };
@@ -2023,7 +2166,7 @@ export class SubjumpController implements SubjumpActions {
       this.showToast('当前页面没有可下载的视频');
       return;
     }
-    if (this.site === 'youtube' && isYouTubeAdShowing()) {
+    if (isYouTubeAdShowing()) {
       this.showToast('正在播放广告，请等待广告结束后再下载视频');
       return;
     }
@@ -2066,9 +2209,8 @@ export class SubjumpController implements SubjumpActions {
       const result = await downloadVideoToOffline({
         site: this.site,
         videoId: ctx.videoId,
-        ...(ctx.cid ? { cid: ctx.cid } : {}),
         url: ctx.url,
-        title: this.state.title || document.title,
+        title: this.state.title || document.title.replace(/\s*-\s*YouTube\s*$/, '') || ctx.videoId,
         duration: video && Number.isFinite(video.duration) ? video.duration : this.index?.totalDuration() ?? 0,
         ...(activeTrack?.label ? { trackLabel: activeTrack.label } : {}),
         ...(activeTrack?.language ? { language: activeTrack.language } : {}),
@@ -2116,9 +2258,7 @@ export class SubjumpController implements SubjumpActions {
   };
 
   openOfflineLibrary = (): void => {
-    const id = this.context
-      ? offlineVideoId(this.site, this.context.videoId, this.context.cid)
-      : undefined;
+    const id = this.context ? offlineVideoId(this.site, this.context.videoId) : undefined;
     void browser.runtime
       .sendMessage({
         type: 'subjump:open-library',
@@ -2128,17 +2268,13 @@ export class SubjumpController implements SubjumpActions {
   };
 
   private async refreshOfflineSaved(ctx: VideoContext): Promise<void> {
-    const id = offlineVideoId(ctx.site, ctx.videoId, ctx.cid);
+    const id = offlineVideoId(ctx.site, ctx.videoId);
     try {
       const response = (await browser.runtime.sendMessage({
         type: 'subjump:offline-check',
         id,
       } satisfies BackgroundRequest)) as BackgroundResponse | undefined;
-      if (
-        this.context?.videoId === ctx.videoId &&
-        this.context?.cid === ctx.cid &&
-        response?.ok
-      ) {
+      if (this.context?.videoId === ctx.videoId && response?.ok) {
         this.set({ offlineSaved: Boolean(response.exists) });
       }
     } catch {
@@ -2164,7 +2300,7 @@ export class SubjumpController implements SubjumpActions {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    window.cancelAnimationFrame(this.rafId);
+    this.stopTickLoop();
     if (this.toastTimer) window.clearTimeout(this.toastTimer);
     if (this.reloadTimer) window.clearTimeout(this.reloadTimer);
     if (this.youtubeDeferredLoadTimer) window.clearTimeout(this.youtubeDeferredLoadTimer);

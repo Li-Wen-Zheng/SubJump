@@ -1,6 +1,5 @@
 /**
- * 纯 TS MD5。Web Crypto 不提供 MD5，而 B 站 WBI 签名必须用它。
- * 只在本地计算签名，不用于任何安全用途。
+ * 纯 TS MD5（供本地翻译缓存生成键名使用，不用于任何安全用途）。
  */
 
 const SHIFTS = [
@@ -14,9 +13,11 @@ for (let i = 0; i < 64; i += 1) {
   K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 2 ** 32) >>> 0;
 }
 
+const utf8Encoder = new TextEncoder();
+
 function toBytes(input: string | Uint8Array): Uint8Array {
   if (typeof input !== 'string') return input;
-  return new TextEncoder().encode(input);
+  return utf8Encoder.encode(input);
 }
 
 export function md5(input: string | Uint8Array): string {

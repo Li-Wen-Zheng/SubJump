@@ -35,6 +35,15 @@ async function loadDictionaryData(): Promise<CompactDictData> {
   return loadingPromise;
 }
 
+export async function getDictPhrases(): Promise<string[]> {
+  try {
+    const data = await loadDictionaryData();
+    return Array.isArray(data.p) ? data.p : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function lookupDictWord(rawWord: string): Promise<DictLookupResult> {
   const query = normalizeDictQuery(rawWord);
   try {
@@ -89,10 +98,21 @@ async function pickPreferredEnglishVoice(tts: TtsApiLike): Promise<string | unde
     return undefined;
   }
   const voices = await new Promise<TtsVoiceInfo[]>((resolve) => {
+    let settled = false;
+    const finish = (list: TtsVoiceInfo[]): void => {
+      if (settled) return;
+      settled = true;
+      resolve(list);
+    };
+    const timer = setTimeout(() => finish([]), 1500);
     try {
-      tts.getVoices?.((list) => resolve(Array.isArray(list) ? list : []));
+      tts.getVoices?.((list) => {
+        clearTimeout(timer);
+        finish(Array.isArray(list) ? list : []);
+      });
     } catch {
-      resolve([]);
+      clearTimeout(timer);
+      finish([]);
     }
   });
   const english = voices.filter((v) => typeof v.lang === 'string' && /^en([-_]|$)/i.test(v.lang));

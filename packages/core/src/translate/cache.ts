@@ -57,17 +57,22 @@ export class LruCache<K, V> {
 
 export interface TranslationCacheOptions {
   maxEntries?: number;
+  /** 每次写入后即时推送全量快照（适合轻量测试场景）。 */
   onPersist?: (entries: Record<string, string>) => void;
+  /** 写入/清空时仅通知脏标记，由调用方防抖后主动调用 exportEntries()，避免大缓存 O(N²) 复制。 */
+  onDirty?: () => void;
 }
 
 /** 内存 LRU + 可选持久化（扩展侧对接 storage.local）。 */
 export class TranslationCache {
   private readonly memory: LruCache<string, string>;
   private readonly onPersist?: (entries: Record<string, string>) => void;
+  private readonly onDirty?: () => void;
 
   constructor(options: TranslationCacheOptions = {}) {
     this.memory = new LruCache<string, string>(options.maxEntries ?? 5000);
     this.onPersist = options.onPersist;
+    this.onDirty = options.onDirty;
   }
 
   get(engine: string, from: string, to: string, text: string): string | undefined {
@@ -77,10 +82,9 @@ export class TranslationCache {
   set(engine: string, from: string, to: string, text: string, translation: string): void {
     this.memory.set(translationCacheKey(engine, from, to, text), translation);
     if (this.onPersist) {
-      const entries: Record<string, string> = {};
-      for (const [key, value] of this.memory.entries()) entries[key] = value;
-      this.onPersist(entries);
+      this.onPersist(this.exportEntries());
     }
+    this.onDirty?.();
   }
 
   hydrate(entries: Record<string, string>): void {
@@ -95,6 +99,26 @@ export class TranslationCache {
     return entries;
   }
 
+  /** 按字符字节估算保留最新（LRU 尾部）的条目，保持最旧→最新顺序以便后续水合。 */
+  exportRecentEntries(maxBytes = 2_000_000, maxEntries = 5000): Record<string, string> {
+    const all = this.memory.entries();
+    const kept: Array<[string, string]> = [];
+    let size = 0;
+    for (let i = all.length - 1; i >= 0 && kept.length < maxEntries; i -= 1) {
+      const entry = all[i]!;
+      const cost = entry[0].length + entry[1].length + 6;
+      if (size + cost > maxBytes && kept.length > 0) break;
+      size += cost;
+      kept.push(entry);
+    }
+    const entries: Record<string, string> = {};
+    for (let i = kept.length - 1; i >= 0; i -= 1) {
+      const [key, value] = kept[i]!;
+      entries[key] = value;
+    }
+    return entries;
+  }
+
   get size(): number {
     return this.memory.size;
   }
@@ -102,5 +126,6 @@ export class TranslationCache {
   clear(): void {
     this.memory.clear();
     this.onPersist?.({});
+    this.onDirty?.();
   }
 }
