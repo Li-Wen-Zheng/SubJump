@@ -223,66 +223,6 @@ export const UI_STYLES = `
   border-radius: 0;
 }
 
-/* 侧栏收起时，播放器右上角的迷你微浮条 */
-.sj-player-mini {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  padding: 4px;
-  border-radius: 999px;
-  background: rgba(15, 18, 24, 0.66);
-  backdrop-filter: blur(14px) saturate(150%);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.18);
-  pointer-events: auto;
-  z-index: 31;
-  opacity: 0.72;
-  transition: opacity 160ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-.sj-player-mini:hover { opacity: 1; }
-.sj-mini-sep {
-  width: 1px;
-  height: 14px;
-  margin: 0 2px;
-  background: rgba(255, 255, 255, 0.2);
-}
-.sj-mini-btn {
-  appearance: none;
-  border: 1px solid transparent;
-  background: transparent;
-  color: rgba(255, 255, 255, 0.86);
-  width: 28px;
-  height: 28px;
-  border-radius: 999px;
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-  transition:
-    transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 160ms ease,
-    border-color 160ms ease,
-    box-shadow 160ms ease,
-    color 160ms ease;
-}
-.sj-mini-btn:hover {
-  background: rgba(255, 255, 255, 0.15);
-  border-color: rgba(255, 255, 255, 0.2);
-  color: #fff;
-}
-.sj-mini-btn:active { transform: scale(0.9); }
-.sj-mini-btn.is-active {
-  background: linear-gradient(135deg, #2563eb, #60a5fa);
-  border-color: rgba(191, 219, 254, 0.5);
-  box-shadow: 0 0 12px rgba(96, 165, 250, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.4);
-  color: #fff;
-}
-.sj-mini-expand {
-  color: #93c5fd;
-}
-
 @media (max-width: 900px) {
   .sj-overlay { bottom: 54px; }
 }
@@ -308,7 +248,8 @@ export const UI_STYLES = `
 .sj-root[data-theme="dark"] .sj-sidebar {
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.38);
 }
-:host([data-mode="floating"]) .sj-sidebar {
+:host([data-mode="floating"]) .sj-sidebar,
+:host([data-mode="theater"]) .sj-sidebar {
   border-radius: 0;
   border-top: none;
   border-right: none;
@@ -1533,30 +1474,6 @@ export const UI_STYLES = `
   text-align: center;
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
 }
-.sj-fab {
-  position: fixed;
-  top: 14px;
-  right: 14px;
-  appearance: none;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  background: rgba(21, 23, 28, 0.78);
-  backdrop-filter: blur(14px) saturate(150%);
-  color: #f3f4f6;
-  border-radius: 999px;
-  padding: 6px 15px;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  pointer-events: auto;
-  z-index: 2147483001;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.22);
-  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms ease, box-shadow 160ms ease;
-}
-.sj-fab:hover {
-  border-color: #60a5fa;
-  box-shadow: 0 0 16px rgba(96, 165, 250, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.3);
-}
-.sj-fab:active { transform: scale(0.94); }
 .sj-empty { padding: 28px 14px; color: var(--sj-dim); text-align: center; }
 .sj-empty-sub { margin-top: 6px; font-size: 11.5px; color: var(--sj-dim); opacity: 0.85; }
 .sj-ad-toggle {
@@ -1626,7 +1543,6 @@ export const UI_STYLES = `
   .sj-row-action,
   .sj-button,
   .sj-follow,
-  .sj-fab,
   .sj-ad-toggle { transition: none !important; }
 }
 ${DICT_HOVER_CSS}

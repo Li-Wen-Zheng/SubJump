@@ -7,7 +7,7 @@
 ## 1. 本地 Chrome 扩展加载路径与打包规范（强制）
 
 - 用户本地 Chrome 实际加载的未打包扩展目录为：
-  `E:\SubJump\release\subjump-<version>-chrome`（当前版本 `0.3.0`，即 `E:\SubJump\release\subjump-0.3.0-chrome`）。
+  `E:\SubJump\release\subjump-<version>-chrome`（当前版本 `0.3.1`，即 `E:\SubJump\release\subjump-0.3.1-chrome`）。
 - **每次修改扩展源码或公共包（`packages/*`、`extension/*`）并需要用户测试/验收时，必须执行以下完整流程：**
   1. 运行 `npm.cmd run compile`（执行 `typecheck`、`test`、`build`）；
   2. 运行 `npm.cmd run zip`：生成 `release/subjump-<version>-chrome.zip` 与 `release/subjump-<version>-edge.zip`，并由 `scripts/zip.mjs` 自动清空并重新解压到 `release/subjump-<version>-chrome`；

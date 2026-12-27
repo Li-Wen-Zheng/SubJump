@@ -1091,7 +1091,6 @@ export function SubjumpApp({
             <div className="sj-root" data-theme={theme}>
               <Overlay
                 state={state}
-                actions={actions}
                 onWordEnter={hoverDict.handleWordEnter}
                 onWordLeave={hoverDict.handleWordLeave}
               />
@@ -1115,11 +1114,6 @@ export function SubjumpApp({
       <div className="sj-root" data-theme={theme}>
         {state.phase === 'error' ? <ErrorPanel state={state} actions={actions} /> : null}
         {state.phase === 'loading' ? <div className="sj-loading">正在读取字幕…</div> : null}
-        {state.fullscreen && !state.sidebarVisible ? (
-          <button type="button" className="sj-fab" onClick={actions.toggleSidebar}>
-            展开字幕栏
-          </button>
-        ) : null}
         {hoverDict.session ? (
           <DictHoverCard
             session={hoverDict.session}

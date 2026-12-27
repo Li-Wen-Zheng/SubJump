@@ -487,8 +487,9 @@ export class SubjumpController implements SubjumpActions {
     stopSpeakingClient();
     this.autoPause.reset();
     this.stopTickLoop();
+    const ctx = this.contextFromLocation();
     this.set({
-      phase: 'loading',
+      phase: ctx ? 'loading' : 'idle',
       title: '',
       videoUrl: location.href,
       cues: [],
@@ -506,10 +507,8 @@ export class SubjumpController implements SubjumpActions {
       notice: null,
     });
 
-    const ctx = this.contextFromLocation();
     if (!ctx) {
       this.context = null;
-      this.set({ phase: 'idle' });
       return;
     }
     this.context = ctx;

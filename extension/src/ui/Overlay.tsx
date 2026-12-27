@@ -1,15 +1,5 @@
 import { useLayoutEffect, useRef, type CSSProperties } from 'react';
-import { compactShortcut } from '@/shared/format';
-import type { SubjumpActions } from './actions';
 import { CueText } from './controls';
-import {
-  CaptionsIcon,
-  LanguagesIcon,
-  PanelRightIcon,
-  PauseIcon,
-  PlayIcon,
-  RepeatIcon,
-} from './icons';
 import type { SubjumpUiState } from './state';
 
 function getRenderedLineMaxWidth(el: HTMLElement | null): number {
@@ -35,21 +25,17 @@ function getRenderedLineMaxWidth(el: HTMLElement | null): number {
   return max;
 }
 
-/** 播放器内单句字幕与收起侧栏时的右上角微控条。 */
+/** 播放器内单句字幕层。 */
 export function Overlay({
   state,
-  actions,
   onWordEnter,
   onWordLeave,
 }: {
   state: SubjumpUiState;
-  actions: SubjumpActions;
   onWordEnter: (word: string, rect: DOMRect, fallbackWord?: string) => void;
   onWordLeave: () => void;
 }) {
   const cue = state.cues[state.currentIndex];
-  const currentCueLoop = Boolean(state.loopCueId && cue && state.loopCueId === cue.id);
-  const showMiniBar = !state.sidebarVisible;
 
   const translation =
     state.translationEnabled && state.overlayShowTranslation && cue
@@ -130,82 +116,34 @@ export function Overlay({
       </div>
     ) : null;
 
-  return (
-    <>
-      {showMiniBar ? (
-        <div className="sj-player-mini" role="toolbar" aria-label="SubJump 快捷控制">
-          <button
-            type="button"
-            className={`sj-mini-btn${state.overlayVisible ? ' is-active' : ''}`}
-            onClick={actions.toggleOverlay}
-            title={`视频字幕层 (${compactShortcut(state.shortcuts.toggleOverlay)})`}
-          >
-            <CaptionsIcon />
-          </button>
-          <button
-            type="button"
-            className={`sj-mini-btn${state.translationEnabled ? ' is-active' : ''}`}
-            onClick={actions.toggleTranslation}
-            title="双语译文开关"
-          >
-            <LanguagesIcon />
-          </button>
-          <button
-            type="button"
-            className={`sj-mini-btn${currentCueLoop ? ' is-active' : ''}`}
-            onClick={actions.toggleLoopCurrent}
-            title={`单句循环 (${compactShortcut(state.shortcuts.loop)})`}
-          >
-            <RepeatIcon />
-          </button>
-          <button
-            type="button"
-            className="sj-mini-btn"
-            onClick={actions.togglePlay}
-            title="播放 / 暂停"
-          >
-            {state.paused ? <PlayIcon size={13} /> : <PauseIcon size={13} />}
-          </button>
-          <span className="sj-mini-sep" aria-hidden="true" />
-          <button
-            type="button"
-            className="sj-mini-btn sj-mini-expand"
-            onClick={actions.toggleSidebar}
-            title={`展开字幕栏 (${compactShortcut(state.shortcuts.toggleSidebar)})`}
-          >
-            <PanelRightIcon size={14} />
-          </button>
-        </div>
-      ) : null}
+  if (!state.overlayVisible || !cue) return null;
 
-      {state.overlayVisible && cue ? (
-        <div
-          ref={overlayRef}
-          className="sj-overlay"
-          data-bg={state.overlayBgMode}
-          data-hl={state.overlayWordHighlight}
-          style={
-            {
-              '--sj-subtitle-size': `${state.overlayFontSize}px`,
-              '--sj-ov-opacity': (state.overlayBgOpacity / 100).toFixed(2),
-            } as CSSProperties
-          }
-        >
-          <div key={cue.id} className="sj-overlay-inner">
-            {state.overlayTranslationFirst ? (
-              <>
-                {translationNode}
-                {originalNode}
-              </>
-            ) : (
-              <>
-                {originalNode}
-                {translationNode}
-              </>
-            )}
-          </div>
-        </div>
-      ) : null}
-    </>
+  return (
+    <div
+      ref={overlayRef}
+      className="sj-overlay"
+      data-bg={state.overlayBgMode}
+      data-hl={state.overlayWordHighlight}
+      style={
+        {
+          '--sj-subtitle-size': `${state.overlayFontSize}px`,
+          '--sj-ov-opacity': (state.overlayBgOpacity / 100).toFixed(2),
+        } as CSSProperties
+      }
+    >
+      <div key={cue.id} className="sj-overlay-inner">
+        {state.overlayTranslationFirst ? (
+          <>
+            {translationNode}
+            {originalNode}
+          </>
+        ) : (
+          <>
+            {originalNode}
+            {translationNode}
+          </>
+        )}
+      </div>
+    </div>
   );
 }
