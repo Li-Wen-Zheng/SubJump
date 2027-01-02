@@ -1,250 +1,140 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { deflateSync } from 'node:zlib';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const outDir = resolve(__dirname, '../extension/public/icon');
+const extIconDir = resolve(__dirname, '../extension/public/icon');
+const androidNodpiDir = resolve(__dirname, '../android/app/src/main/res/drawable-nodpi');
 const SIZES = [16, 32, 48, 96, 128];
 
-function crc32(buffer) {
-  let crc = 0xffffffff;
-  for (const byte of buffer) {
-    crc ^= byte;
-    for (let i = 0; i < 8; i += 1) {
-      crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
-    }
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function chunk(type, data) {
-  const length = Buffer.alloc(4);
-  length.writeUInt32BE(data.length);
-  const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
-  const crc = Buffer.alloc(4);
-  crc.writeUInt32BE(crc32(body));
-  return Buffer.concat([length, body, crc]);
-}
-
-function encodePng(width, height, rgba) {
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8;
-  ihdr[9] = 6;
-  const raw = Buffer.alloc((width * 4 + 1) * height);
-  for (let y = 0; y < height; y += 1) {
-    const rowStart = y * (width * 4 + 1);
-    raw[rowStart] = 0;
-    rgba.copy(raw, rowStart + 1, y * width * 4, (y + 1) * width * 4);
-  }
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk('IHDR', ihdr),
-    chunk('IDAT', deflateSync(raw, { level: 9 })),
-    chunk('IEND', Buffer.alloc(0)),
-  ]);
-}
-
-function lerp(a, b, t) {
-  const c = Math.max(0, Math.min(1, t));
-  return a + (b - a) * c;
-}
-
-function lerpColor(c1, c2, t) {
-  return [
-    lerp(c1[0], c2[0], t),
-    lerp(c1[1], c2[1], t),
-    lerp(c1[2], c2[2], t),
+function findBrowser() {
+  const candidates = [
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
   ];
-}
-
-function blendOver(bg, fg, alpha) {
-  const a = Math.max(0, Math.min(1, alpha));
-  return [
-    bg[0] * (1 - a) + fg[0] * a,
-    bg[1] * (1 - a) + fg[1] * a,
-    bg[2] * (1 - a) + fg[2] * a,
-  ];
-}
-
-function sdRoundedRect(x, y, cx, cy, hw, hh, r) {
-  const qx = Math.abs(x - cx) - hw + r;
-  const qy = Math.abs(y - cy) - hh + r;
-  return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
-}
-
-function sdSegment(px, py, ax, ay, bx, by) {
-  const pax = px - ax;
-  const pay = py - ay;
-  const bax = bx - ax;
-  const bay = by - ay;
-  const h = Math.max(0, Math.min(1, (pax * bax + pay * bay) / (bax * bax + bay * bay)));
-  return Math.hypot(pax - bax * h, pay - bay * h);
-}
-
-/**
- * Signed distance to a rounded triangle (negative inside, positive outside).
- * Vertices (ax,ay), (bx,by), (cx,cy) in CCW or CW order, corner rounding radius `r`.
- */
-function sdRoundedTriangle(px, py, ax, ay, bx, by, cx, cy, r) {
-  const d1 = sdSegment(px, py, ax, ay, bx, by);
-  const d2 = sdSegment(px, py, bx, by, cx, cy);
-  const d3 = sdSegment(px, py, cx, cy, ax, ay);
-  const minEdge = Math.min(d1, d2, d3);
-
-  const s1 = (px - bx) * (ay - by) - (ax - bx) * (py - by);
-  const s2 = (px - cx) * (by - cy) - (bx - cx) * (py - cy);
-  const s3 = (px - ax) * (cy - ay) - (cx - ax) * (py - ay);
-  const inside = (s1 >= 0 && s2 >= 0 && s3 >= 0) || (s1 <= 0 && s2 <= 0 && s3 <= 0);
-  return (inside ? -minEdge : minEdge) - r;
-}
-
-function rotatePoint(x, y, pivotX, pivotY, deg) {
-  const rad = (-deg * Math.PI) / 180;
-  const cos = Math.cos(rad);
-  const sin = Math.sin(rad);
-  const dx = x - pivotX;
-  const dy = y - pivotY;
-  return [pivotX + dx * cos - dy * sin, pivotY + dx * sin + dy * cos];
-}
-
-/**
- * Renders the T2-A Pure Amber SubJump icon matching Android ic_launcher_background/foreground:
- * - Full-bleed rounded-square container: deep graphite upper card (#282D3A -> #12151C)
- *   + pure amber lower dock (#FCD34D -> #D97706) along a sloped horizon
- * - White sloped progress track + dark-centered white-ringed playhead orb on the horizon
- * - Large -12 deg tilted pure-white Play triangle with an amber kinetic Jump echo wing
- */
-function renderIcon(size) {
-  const samples = size <= 32 ? 6 : 4;
-  const data = Buffer.alloc(size * size * 4);
-  const aa = 1 / (size * 1.15);
-
-  const graphiteTop = [0x28, 0x2d, 0x3a];
-  const graphiteBot = [0x12, 0x15, 0x1c];
-  const amberTop = [0xfc, 0xd3, 0x4d];
-  const amberMid = [0xf5, 0x9e, 0x0b];
-  const amberBot = [0xd9, 0x77, 0x06];
-  const outlineDark = [0x1b, 0x1f, 0x29];
-
-  // Horizon line y(x) sloping slightly upward from left to right (matches T2-A)
-  const horizonY = (x) => 0.775 - 0.055 * x;
-
-  for (let y = 0; y < size; y += 1) {
-    for (let x = 0; x < size; x += 1) {
-      let accR = 0;
-      let accG = 0;
-      let accB = 0;
-      let accA = 0;
-
-      for (let sy = 0; sy < samples; sy += 1) {
-        for (let sx = 0; sx < samples; sx += 1) {
-          const px = (x + (sx + 0.5) / samples) / size;
-          const py = (y + (sy + 0.5) / samples) / size;
-
-          const containerD = sdRoundedRect(px, py, 0.5, 0.5, 0.48, 0.48, 0.22);
-          if (containerD > aa) continue;
-          const containerAlpha = Math.max(0, Math.min(1, 0.5 - containerD / (2 * aa)));
-
-          // 1) Base amber lower dock
-          const ambT = (px * 0.45 + (py - 0.55) * 1.35);
-          let col = ambT < 0.5
-            ? lerpColor(amberTop, amberMid, ambT * 2)
-            : lerpColor(amberMid, amberBot, (ambT - 0.5) * 2);
-
-          // 2) Deep graphite upper card above the sloped horizon
-          const hy = horizonY(px);
-          const cardD = py - hy;
-          if (cardD < aa) {
-            const cardAlpha = Math.max(0, Math.min(1, 0.5 - cardD / (2 * aa)));
-            let gCol = lerpColor(graphiteTop, graphiteBot, px * 0.35 + py * 0.85);
-            // Subtle -12 deg watermark diagonal stripes on dark graphite card
-            const [, wy] = rotatePoint(px, py, 0.5, 0.5, -12);
-            const band = Math.abs(((wy * 4.2) % 1 + 1) % 1 - 0.5);
-            if (band < 0.14) {
-              gCol = blendOver(gCol, [255, 255, 255], 0.035);
-            }
-            col = blendOver(col, gCol, cardAlpha);
-          }
-
-          // 3) White progress track along the sloped horizon up to playhead orb (x = 0.72)
-          const trackD = sdSegment(px, py, 0.02, horizonY(0.02), 0.71, horizonY(0.71)) - 0.017;
-          if (trackD < aa) {
-            const a = Math.max(0, Math.min(1, 0.5 - trackD / (2 * aa)));
-            col = blendOver(col, [255, 255, 255], a);
-          }
-
-          // 4) Playhead orb on the horizon at x = 0.71
-          const orbX = 0.71;
-          const orbY = horizonY(orbX);
-          const orbDist = Math.hypot(px - orbX, py - orbY);
-          const orbOuterR = 0.056;
-          const orbInnerR = 0.034;
-          if (orbDist < orbOuterR + aa) {
-            const outerA = Math.max(0, Math.min(1, (orbOuterR - orbDist) / (2 * aa) + 0.5));
-            col = blendOver(col, [255, 255, 255], outerA);
-            if (orbDist < orbInnerR + aa) {
-              const innerA = Math.max(0, Math.min(1, (orbInnerR - orbDist) / (2 * aa) + 0.5));
-              col = blendOver(col, outlineDark, innerA);
-            }
-          }
-
-          // 5) Amber kinetic Jump echo wing behind main white Play triangle (-12 deg)
-          const [ax, ay] = rotatePoint(px, py, 0.56, 0.49, -12);
-          const amberTriD = sdRoundedTriangle(ax, ay, 0.42, 0.28, 0.42, 0.68, 0.75, 0.48, 0.048);
-          if (amberTriD < aa) {
-            const a = Math.max(0, Math.min(1, 0.5 - amberTriD / (2 * aa)));
-            const wingCol = lerpColor(amberTop, amberBot, (ax - 0.36) * 1.4 + (ay - 0.25) * 1.1);
-            col = blendOver(col, wingCol, a);
-          }
-
-          // 6) Soft drop shadow under main tilted Play triangle
-          const [sxP, syP] = rotatePoint(px, py, 0.47, 0.525, -12);
-          const shadowD = sdRoundedTriangle(sxP, syP, 0.31, 0.28, 0.31, 0.73, 0.69, 0.505, 0.055);
-          if (shadowD < 0.045) {
-            const sAlpha = Math.max(0, Math.min(1, (0.045 - shadowD) / 0.06)) * 0.34;
-            col = blendOver(col, [9, 11, 16], sAlpha);
-          }
-
-          // 7) Main pure-white -12 deg tilted Play triangle protruding across the horizon
-          const [wx, wy] = rotatePoint(px, py, 0.47, 0.50, -12);
-          const whiteTriD = sdRoundedTriangle(wx, wy, 0.31, 0.275, 0.31, 0.725, 0.69, 0.50, 0.055);
-          const strokeHalf = 0.028;
-          if (whiteTriD < strokeHalf + aa) {
-            const strokeA = Math.max(0, Math.min(1, (strokeHalf - whiteTriD) / (2 * aa) + 0.5));
-            col = blendOver(col, outlineDark, strokeA);
-          }
-          if (whiteTriD < aa) {
-            const fillA = Math.max(0, Math.min(1, 0.5 - whiteTriD / (2 * aa)));
-            const wCol = lerpColor([255, 255, 255], [242, 244, 247], (wx + wy - 0.55) * 0.9);
-            col = blendOver(col, wCol, fillA);
-          }
-
-          accR += col[0] * containerAlpha;
-          accG += col[1] * containerAlpha;
-          accB += col[2] * containerAlpha;
-          accA += containerAlpha;
-        }
-      }
-
-      const total = samples * samples;
-      const index = (y * size + x) * 4;
-      if (accA > 0) {
-        data[index] = Math.round(accR / accA);
-        data[index + 1] = Math.round(accG / accA);
-        data[index + 2] = Math.round(accB / accA);
-        data[index + 3] = Math.round((accA / total) * 255);
-      }
-    }
+  for (const p of candidates) {
+    if (existsSync(p)) return p;
   }
-  return encodePng(size, size, data);
+  throw new Error('No Chromium/Edge executable found to rasterize T2-A SVG icons.');
 }
 
-mkdirSync(outDir, { recursive: true });
+// Full-bleed transparent-corner T2-A Pure Amber icon (1:1 faithful to approved T2-A SVG)
+const EXT_T2A_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="48 48 416 416" width="__SIZE__" height="__SIZE__">
+  <defs>
+    <clipPath id="clipT2A"><rect x="48" y="48" width="416" height="416" rx="96"/></clipPath>
+    <clipPath id="cardClipT2A">
+      <path d="M48 48 L464 48 L464 316 C464 338 446 356 424 360 L88 382 C66 384 48 366 48 344 Z"/>
+    </clipPath>
+    <linearGradient id="dockT2A" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FBBF24"/><stop offset="55%" stop-color="#F59E0B"/><stop offset="100%" stop-color="#D97706"/>
+    </linearGradient>
+    <linearGradient id="playT2A" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/><stop offset="100%" stop-color="#F3F4F6"/>
+    </linearGradient>
+    <linearGradient id="cardT2A" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#282D3A"/><stop offset="55%" stop-color="#1A1E28"/><stop offset="100%" stop-color="#12151C"/>
+    </linearGradient>
+    <filter id="cardShT2A" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#78350F" flood-opacity="0.28"/>
+    </filter>
+    <filter id="playShT2A" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="14" stdDeviation="12" flood-color="#090B10" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+  <g clip-path="url(#clipT2A)">
+    <rect x="48" y="48" width="416" height="416" fill="url(#dockT2A)"/>
+    <path d="M48 48 L464 48 L464 316 C464 338 446 356 424 360 L88 382 C66 384 48 366 48 344 Z" fill="url(#cardT2A)" filter="url(#cardShT2A)"/>
+    <g clip-path="url(#cardClipT2A)" opacity="0.16" fill="#FFFFFF" font-family="'Segoe UI', Arial, sans-serif" font-weight="900" font-size="68" letter-spacing="2">
+      <g transform="translate(256, 210) rotate(-12)">
+        <text x="-280" y="-96">SubJump  SubJump</text>
+        <text x="-180" y="-12">SubJump  SubJump</text>
+        <text x="-290" y="72">SubJump  SubJump</text>
+        <text x="-170" y="156">SubJump  SubJump</text>
+      </g>
+    </g>
+    <path d="M48 344 C48 366 66 384 88 382 L338 366" fill="none" stroke="#FFFFFF" stroke-width="8" stroke-linecap="round"/>
+    <circle cx="338" cy="366" r="15" fill="#181C26" stroke="#FFFFFF" stroke-width="6"/>
+    <g transform="translate(294, 246) rotate(-12)" opacity="0.94">
+      <path d="M-50,-88 C-68,-98 -90,-86 -90,-65 L-90,69 C-90,90 -68,102 -50,92 L70,25 C88,15 88,-10 70,-20 Z" fill="url(#dockT2A)"/>
+    </g>
+    <g transform="translate(252, 256) rotate(-12)" filter="url(#playShT2A)">
+      <path d="M-60,-106 C-82,-118 -108,-103 -108,-78 L-108,82 C-108,107 -82,122 -60,110 L86,30 C108,18 108,-14 86,-26 Z"
+            fill="url(#playT2A)" stroke="#1B1F29" stroke-width="10" stroke-linejoin="round"/>
+    </g>
+  </g>
+</svg>`;
+
+// Android 108dp Adaptive Icon Background (rendered at 432x432px) aligned 1:1 with ic_launcher_foreground.xml:
+// - Visible launcher safe zone is centered ~72dp (18..90), outer 0..18 / 90..108 is full bleed
+// - Sloped card horizon sits directly under foreground's M18,76.5 L72,73.3 track & (72,73.3) orb
+// - Crisp tilted "SubJump  SubJump" watermark fills the entire graphite upper card
+const ANDROID_BG_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="432" height="432">
+  <defs>
+    <clipPath id="cardClipAnd">
+      <path d="M0 0 L108 0 L108 66 L93 66 C91 70 87 72.4 82 72.7 L23 76.2 C19 76.5 16 74 15 70 L0 70 Z"/>
+    </clipPath>
+    <linearGradient id="dockAnd" x1="0" y1="0.55" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FBBF24"/><stop offset="55%" stop-color="#F59E0B"/><stop offset="100%" stop-color="#D97706"/>
+    </linearGradient>
+    <linearGradient id="cardAnd" x1="0" y1="0" x2="1" y2="0.85">
+      <stop offset="0%" stop-color="#282D3A"/><stop offset="55%" stop-color="#1A1E28"/><stop offset="100%" stop-color="#12151C"/>
+    </linearGradient>
+    <filter id="cardShAnd" x="-5%" y="-5%" width="110%" height="125%">
+      <feDropShadow dx="0" dy="1.8" stdDeviation="2.0" flood-color="#78350F" flood-opacity="0.30"/>
+    </filter>
+  </defs>
+  <rect x="0" y="0" width="108" height="108" fill="url(#dockAnd)"/>
+  <path d="M0 0 L108 0 L108 66 L93 66 C91 70 87 72.4 82 72.7 L23 76.2 C19 76.5 16 74 15 70 L0 70 Z" fill="url(#cardAnd)" filter="url(#cardShAnd)"/>
+  <g clip-path="url(#cardClipAnd)" opacity="0.16" fill="#FFFFFF" font-family="'Segoe UI', Arial, sans-serif" font-weight="900" font-size="13.2" letter-spacing="0.35">
+    <g transform="translate(54, 43) rotate(-12)">
+      <text x="-58" y="-19">SubJump  SubJump</text>
+      <text x="-38" y="-2">SubJump  SubJump</text>
+      <text x="-60" y="15">SubJump  SubJump</text>
+      <text x="-36" y="32">SubJump  SubJump</text>
+    </g>
+  </g>
+</svg>`;
+
+function renderSvgToPng(browserPath, svgMarkup, size, outPath) {
+  const htmlPath = join(tmpdir(), `subjump-icon-${size}-${Date.now()}.html`);
+  writeFileSync(
+    htmlPath,
+    `<!doctype html><html><head><style>html,body{margin:0;padding:0;width:${size}px;height:${size}px;background:transparent;overflow:hidden;}</style></head><body>${svgMarkup}</body></html>`,
+  );
+  try {
+    execFileSync(
+      browserPath,
+      [
+        '--headless=new',
+        '--disable-gpu',
+        '--hide-scrollbars',
+        '--default-background-color=00000000',
+        '--force-device-scale-factor=1',
+        `--window-size=${size},${size}`,
+        `--screenshot=${outPath}`,
+        pathToFileURL(htmlPath).href,
+      ],
+      { stdio: 'pipe' },
+    );
+  } finally {
+    rmSync(htmlPath, { force: true });
+  }
+}
+
+const browser = findBrowser();
+mkdirSync(extIconDir, { recursive: true });
+mkdirSync(androidNodpiDir, { recursive: true });
+
 for (const size of SIZES) {
-  const file = resolve(outDir, `${size}.png`);
-  writeFileSync(file, renderIcon(size));
-  console.log(`icon ${size} -> ${file}`);
+  const outPath = resolve(extIconDir, `${size}.png`);
+  renderSvgToPng(browser, EXT_T2A_SVG.replaceAll('__SIZE__', String(size)), size, outPath);
+  console.log(`ext icon ${size} -> ${outPath}`);
 }
+
+const androidBgPath = resolve(androidNodpiDir, 'ic_launcher_background_t2a.png');
+renderSvgToPng(browser, ANDROID_BG_SVG, 432, androidBgPath);
+console.log(`android bg 432 -> ${androidBgPath}`);
