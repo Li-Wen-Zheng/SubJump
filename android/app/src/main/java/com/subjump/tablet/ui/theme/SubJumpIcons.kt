@@ -606,4 +606,72 @@ object SubJumpIcons {
             moveTo(20f, 16.5f); lineTo(16.5f, 20f)
         }
     }
+
+    val Mic: ImageVector by lazy {
+        strokeIcon("Mic") {
+            moveTo(12f, 2f)
+            arcTo(3f, 3f, 0f, false, true, 15f, 5f)
+            lineTo(15f, 11f)
+            arcTo(3f, 3f, 0f, false, true, 9f, 11f)
+            lineTo(9f, 5f)
+            arcTo(3f, 3f, 0f, false, true, 12f, 2f)
+            moveTo(19f, 10f); lineTo(19f, 11f)
+            arcTo(7f, 7f, 0f, false, true, 5f, 11f)
+            lineTo(5f, 10f)
+            moveTo(12f, 18f); lineTo(12f, 22f)
+            moveTo(8f, 22f); lineTo(16f, 22f)
+        }
+    }
+
+    val Stop: ImageVector by lazy {
+        fillIcon("Stop") {
+            moveTo(6f, 6f); lineTo(18f, 6f); lineTo(18f, 18f); lineTo(6f, 18f); close()
+        }
+    }
+
+    val Headphones: ImageVector by lazy {
+        strokeIcon("Headphones") {
+            moveTo(3f, 18f); lineTo(3f, 12f)
+            arcTo(9f, 9f, 0f, false, true, 21f, 12f)
+            lineTo(21f, 18f)
+            moveTo(21f, 19f)
+            arcTo(2f, 2f, 0f, false, true, 19f, 21f)
+            lineTo(18f, 21f)
+            arcTo(2f, 2f, 0f, false, true, 16f, 19f)
+            lineTo(16f, 16f)
+            arcTo(2f, 2f, 0f, false, true, 18f, 14f)
+            lineTo(21f, 14f); close()
+            moveTo(3f, 19f)
+            arcTo(2f, 2f, 0f, false, false, 5f, 21f)
+            lineTo(6f, 21f)
+            arcTo(2f, 2f, 0f, false, false, 8f, 19f)
+            lineTo(8f, 16f)
+            arcTo(2f, 2f, 0f, false, false, 6f, 14f)
+            lineTo(3f, 14f); close()
+        }
+    }
+
+    val Download: ImageVector by lazy {
+        strokeIcon("Download") {
+            moveTo(21f, 15f); lineTo(21f, 19f)
+            arcTo(2f, 2f, 0f, false, true, 19f, 21f)
+            lineTo(5f, 21f)
+            arcTo(2f, 2f, 0f, false, true, 3f, 19f)
+            lineTo(3f, 15f)
+            moveTo(7f, 10f); lineTo(12f, 15f); lineTo(17f, 10f)
+            moveTo(12f, 15f); lineTo(12f, 3f)
+        }
+    }
+
+    val Upload: ImageVector by lazy {
+        strokeIcon("Upload") {
+            moveTo(21f, 15f); lineTo(21f, 19f)
+            arcTo(2f, 2f, 0f, false, true, 19f, 21f)
+            lineTo(5f, 21f)
+            arcTo(2f, 2f, 0f, false, true, 3f, 19f)
+            lineTo(3f, 15f)
+            moveTo(17f, 8f); lineTo(12f, 3f); lineTo(7f, 8f)
+            moveTo(12f, 3f); lineTo(12f, 15f)
+        }
+    }
 }

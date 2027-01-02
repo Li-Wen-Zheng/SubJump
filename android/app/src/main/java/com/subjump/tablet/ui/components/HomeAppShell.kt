@@ -112,7 +112,9 @@ fun HomeNavigationRail(
     dueCount: Int,
     expanded: Boolean,
     resume: LastWatchedVideo?,
+    watchHistory: List<LastWatchedVideo> = emptyList(),
     onResume: () -> Unit,
+    onSelectHistory: (LastWatchedVideo) -> Unit = { onResume() },
     onDismiss: () -> Unit,
     onSelectDestination: (String) -> Unit,
     onOpenReview: () -> Unit,
@@ -185,7 +187,7 @@ fun HomeNavigationRail(
         }
         Spacer(Modifier.weight(1f))
         if (expanded && resume != null) {
-            ResumePanel(resume, onResume, onDismiss)
+            ResumePanel(resume, watchHistory, onResume, onSelectHistory, onDismiss)
             Spacer(Modifier.height(10.dp))
         }
         // Block 3: System Settings Card
@@ -517,11 +519,41 @@ fun HomeTopBar(
 }
 
 @Composable
-private fun ResumePanel(item: LastWatchedVideo, onResume: () -> Unit, onDismiss: () -> Unit) {
+private fun ResumePanel(
+    item: LastWatchedVideo,
+    watchHistory: List<LastWatchedVideo>,
+    onResume: () -> Unit,
+    onSelectHistory: (LastWatchedVideo) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var historyOpen by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(SubJumpColors.SurfaceElevated)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("继续精听", Modifier.weight(1f).padding(start = 14.dp), color = SubJumpColors.TextSecondary,
                 fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            if (watchHistory.size > 1) {
+                Box {
+                    Text(
+                        text = "最近${watchHistory.size}",
+                        color = SubJumpColors.Accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { historyOpen = true }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                    WatchHistoryDropdown(
+                        expanded = historyOpen,
+                        history = watchHistory,
+                        onDismiss = { historyOpen = false },
+                        onSelect = { selected ->
+                            historyOpen = false
+                            onSelectHistory(selected)
+                        },
+                    )
+                }
+            }
             ToolButton(SubJumpIcons.Close, "隐藏续播", onClick = onDismiss)
         }
         Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onResume)
@@ -548,7 +580,59 @@ private fun ResumePanel(item: LastWatchedVideo, onResume: () -> Unit, onDismiss:
 }
 
 @Composable
-fun ContinueWatchingStrip(lastWatched: LastWatchedVideo?, visible: Boolean, onResume: () -> Unit, onDismiss: () -> Unit) {
+private fun WatchHistoryDropdown(
+    expanded: Boolean,
+    history: List<LastWatchedVideo>,
+    onDismiss: () -> Unit,
+    onSelect: (LastWatchedVideo) -> Unit,
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(12.dp),
+        containerColor = SubJumpColors.PopoverSurface,
+        modifier = Modifier.widthIn(min = 240.dp, max = 340.dp),
+    ) {
+        history.forEach { entry ->
+            DropdownMenuItem(
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = entry.title.ifBlank { entry.videoId },
+                            color = SubJumpColors.TextPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val total = if (entry.progress != null) " / " + formatTimestamp(entry.durationSec) else ""
+                        Text(
+                            text = formatTimestamp(entry.timestampSec) + total,
+                            color = SubJumpColors.TextMuted,
+                            style = TabularNumTextStyle,
+                            fontSize = 11.sp,
+                        )
+                    }
+                },
+                leadingIcon = {
+                    Icon(SubJumpIcons.History, contentDescription = null, tint = SubJumpColors.Accent, modifier = Modifier.size(16.dp))
+                },
+                onClick = { onSelect(entry) },
+            )
+        }
+    }
+}
+
+@Composable
+fun ContinueWatchingStrip(
+    lastWatched: LastWatchedVideo?,
+    visible: Boolean,
+    watchHistory: List<LastWatchedVideo> = emptyList(),
+    onResume: () -> Unit,
+    onSelectHistory: (LastWatchedVideo) -> Unit = { onResume() },
+    onDismiss: () -> Unit,
+) {
+    var historyOpen by remember { mutableStateOf(false) }
     AnimatedVisibility(
         visible = visible && lastWatched != null,
         enter = expandVertically(tween(200)) + fadeIn(tween(180)),
@@ -563,6 +647,20 @@ fun ContinueWatchingStrip(lastWatched: LastWatchedVideo?, visible: Boolean, onRe
                     fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(formatTimestamp(item.timestampSec), color = SubJumpColors.TextSecondary,
                     style = TabularNumTextStyle, fontSize = 12.sp)
+            }
+            if (watchHistory.size > 1) {
+                Box {
+                    ToolButton(SubJumpIcons.History, "最近观看历史") { historyOpen = true }
+                    WatchHistoryDropdown(
+                        expanded = historyOpen,
+                        history = watchHistory,
+                        onDismiss = { historyOpen = false },
+                        onSelect = { selected ->
+                            historyOpen = false
+                            onSelectHistory(selected)
+                        },
+                    )
+                }
             }
             ToolButton(SubJumpIcons.Close, "隐藏续播", onClick = onDismiss)
         }

@@ -623,3 +623,38 @@ describe('mergeBalancedCues', () => {
     expect(merged[1]?.text).toBe('about learning foreign languages during summer vacation');
   });
 });
+
+for (const merge of [mergeBalancedCues, mergeSentenceCues]) {
+  describe(merge.name + ' mixed word timing', () => {
+    it('保留真实词时间与前后缺失片段的边界', () => {
+      const anchor = { text: 'learn', start: 2.1, end: 2.7 };
+      const result = merge([
+        cue('a', 0, 0.8, 'we'),
+        cue('b', 1, 1.8, 'can now'),
+        { ...cue('c', 2, 3, 'learn'), words: [anchor] },
+        cue('d', 3.2, 4, 'a lot.'),
+      ]);
+      expect(result).toHaveLength(1);
+      const words = result[0]!.words!;
+      expect(words.map(w => (w.spaceBefore ? ' ' : '') + w.text).join('')).toBe(result[0]!.text);
+      expect(words[0]?.end).toBe(0.8);
+      expect(words[1]?.start).toBe(1);
+      expect(words[2]?.end).toBe(1.8);
+      expect(words[3]).toEqual({ ...anchor, spaceBefore: true });
+      expect(words[4]?.start).toBe(3.2);
+      expect(words[5]?.end).toBe(4);
+      expect(wordProgressAt(result[0], 2.3).activeIndex).toBe(3);
+      expect(wordProgressAt(result[0], 3.8).activeIndex).toBe(5);
+    });
+
+    it('全无词时间时仍使用整句模式', () => {
+      expect(merge([cue('a', 0, 1, 'hello'), cue('b', 1, 2, 'world.')])[0]?.words).toBeUndefined();
+    });
+
+    it('重叠片段不遮住后续真实词', () => {
+      const word = { text: 'go.', start: 1, end: 2 };
+      const [line] = merge([cue('a', 0, 1.5, 'let us'), { ...cue('b', 1, 2, 'go.'), words: [word] }]);
+      expect(wordProgressAt(line, 1.1).activeIndex).toBe(2);
+    });
+  });
+}

@@ -4,6 +4,9 @@ import android.content.res.Configuration
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -52,20 +55,42 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.clickable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import com.subjump.tablet.ui.components.buildSubtitleFocusSpec
+import com.subjump.tablet.ui.components.buildSubtitleMarkerSpec
+import com.subjump.tablet.ui.components.buildSubtitleScrollSpec
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -82,6 +107,7 @@ import com.subjump.tablet.model.MotionProfile
 import com.subjump.tablet.model.OverlayBackdropStyle
 import com.subjump.tablet.model.ReviewAutoPlayMode
 import com.subjump.tablet.model.ReviewQueueOrder
+import com.subjump.tablet.model.ScrollEasingStyle
 import com.subjump.tablet.model.ScrollMotionMode
 import com.subjump.tablet.model.SentenceMergeMode
 import com.subjump.tablet.model.SubtitleTranslateEngine
@@ -96,8 +122,11 @@ import com.subjump.tablet.ui.theme.TabularNumTextStyle
 import com.subjump.tablet.ui.theme.paletteForTheme
 import com.subjump.tablet.viewmodel.ApiTestState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private val SETTINGS_PANE_EASING = CubicBezierEasing(0.16f, 1.0f, 0.30f, 1.0f)
 
 private val TARGET_LANGS = listOf(
     "zh-CN" to "简体中文",
@@ -222,18 +251,36 @@ fun SettingsScreen(
                     color = SubJumpColors.AccentSoft,
                     border = BorderStroke(1.dp, SubJumpColors.AccentBorder),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(selectedCategory.icon, contentDescription = null, tint = SubJumpColors.Accent, modifier = Modifier.size(12.5.dp))
-                        Text(
-                            text = selectedCategory.title,
-                            color = SubJumpColors.Accent,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                    AnimatedContent(
+                        targetState = selectedCategory,
+                        transitionSpec = {
+                            val down = targetState.ordinal >= initialState.ordinal
+                            if (SubJumpMotion.isMinimal) {
+                                fadeIn(tween(80)) togetherWith fadeOut(tween(60))
+                            } else {
+                                (fadeIn(tween(200, easing = SETTINGS_PANE_EASING)) +
+                                    slideInVertically(tween(220, easing = SETTINGS_PANE_EASING)) { if (down) it / 2 else -it / 2 })
+                                    .togetherWith(
+                                        fadeOut(tween(120, easing = SETTINGS_PANE_EASING)) +
+                                            slideOutVertically(tween(160, easing = SETTINGS_PANE_EASING)) { if (down) -it / 2 else it / 2 }
+                                    )
+                            }
+                        },
+                        label = "settings_topbar_category_pill",
+                    ) { badgeCat ->
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(badgeCat.icon, contentDescription = null, tint = SubJumpColors.Accent, modifier = Modifier.size(12.5.dp))
+                            Text(
+                                text = badgeCat.title,
+                                color = SubJumpColors.Accent,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
                 }
             }
@@ -245,25 +292,15 @@ fun SettingsScreen(
 
                 if (splitPane) {
                     // Tablet Split-Pane Categorized Settings Workspace
+                    val density = LocalDensity.current
+                    val slideOffsetPx = remember(density) { with(density) { 26.dp.roundToPx() } }
+
                     Row(modifier = Modifier.fillMaxSize()) {
-                        // Left Category Rail
-                        Column(
-                            modifier = Modifier
-                                .width(232.dp)
-                                .fillMaxHeight()
-                                .background(SubJumpColors.Surface)
-                                .verticalScroll(rememberScrollState())
-                                .padding(horizontal = 12.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            SettingsCategory.entries.forEach { cat ->
-                                CategorySidebarItem(
-                                    category = cat,
-                                    selected = cat == selectedCategory,
-                                    onClick = { selectedCategoryName = cat.name },
-                                )
-                            }
-                        }
+                        // Left Category Rail (isolated composable; sliding capsule drawn purely in Draw phase)
+                        SettingsCategoryRail(
+                            selectedCategory = selectedCategory,
+                            onSelectCategory = { selectedCategoryName = it.name },
+                        )
 
                         Box(
                             modifier = Modifier
@@ -272,76 +309,57 @@ fun SettingsScreen(
                                 .background(SubJumpColors.Border),
                         )
 
-                        // Right Focused Detail Canvas with directional spring transition
-                        Box(
+                        // Right Focused Detail Canvas: isolated pre-warmed pane host (0 recompositions on switch)
+                        val paneProps = SettingsPaneProps(
+                            settings = settings,
+                            editLandscape = editLandscape,
+                            apiTestState = apiTestState,
+                            translateTestState = translateTestState,
+                            rulesState = rulesState,
+                            hasCurrentVideo = hasCurrentVideo,
+                            showKey = showKey,
+                            baseUrlDraft = baseUrlDraft,
+                            apiKeyDraft = apiKeyDraft,
+                            apiModelDraft = apiModelDraft,
+                        )
+                        val paneCallbacks = remember(
+                            onUpdateSettings,
+                            onTestApi,
+                            onTestTranslateEngine,
+                            onCheckRulesUpdate,
+                            onResetRules,
+                            onResetInspectorGeometry,
+                            onClearCache,
+                            onClearTranslationCache,
+                            onRetranslateCurrent,
+                        ) {
+                            SettingsPaneCallbacks(
+                                onEditLandscapeChange = { editLandscape = it },
+                                onToggleShowKey = { showKey = !showKey },
+                                onBaseUrlChange = { baseUrlDraft = it },
+                                onApiKeyChange = { apiKeyDraft = it },
+                                onApiModelChange = { apiModelDraft = it },
+                                onUpdateSettings = onUpdateSettings,
+                                onTestApi = onTestApi,
+                                onTestTranslateEngine = onTestTranslateEngine,
+                                onCheckRulesUpdate = onCheckRulesUpdate,
+                                onResetRules = onResetRules,
+                                onResetInspectorGeometry = onResetInspectorGeometry,
+                                onClearCache = onClearCache,
+                                onClearTranslationCache = onClearTranslationCache,
+                                onRetranslateCurrent = onRetranslateCurrent,
+                            )
+                        }
+                        SettingsCategoryPaneHost(
+                            selectedCategory = selectedCategory,
+                            slideOffsetPx = slideOffsetPx,
+                            props = paneProps,
+                            callbacks = paneCallbacks,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
                                 .background(SubJumpColors.Canvas),
-                            contentAlignment = Alignment.TopCenter,
-                        ) {
-                            AnimatedContent(
-                                targetState = selectedCategory,
-                                transitionSpec = {
-                                    val down = targetState.ordinal >= initialState.ordinal
-                                    val dur = SubJumpMotion.FadeDurationMs
-                                    if (SubJumpMotion.isMinimal) {
-                                        fadeIn(tween(dur)) togetherWith fadeOut(tween(dur))
-                                    } else {
-                                        (fadeIn(tween(dur + 30)) +
-                                            slideInVertically(tween(dur + 40)) { if (down) it / 14 else -it / 14 } +
-                                            scaleIn(initialScale = 0.985f, animationSpec = SubJumpMotion.ModalEnter))
-                                            .togetherWith(
-                                                fadeOut(tween(dur / 2 + 30)) +
-                                                    slideOutVertically(tween(dur)) { if (down) -it / 18 else it / 18 }
-                                            )
-                                    }
-                                },
-                                label = "settings_category_pane",
-                                modifier = Modifier.fillMaxSize(),
-                            ) { cat ->
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .verticalScroll(rememberScrollState())
-                                        .padding(horizontal = 24.dp, vertical = 20.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                ) {
-                                    Column(
-                                        modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
-                                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                                    ) {
-                                        SettingsCategoryContent(
-                                            category = cat,
-                                            settings = settings,
-                                            editLandscape = editLandscape,
-                                            onEditLandscapeChange = { editLandscape = it },
-                                            apiTestState = apiTestState,
-                                            translateTestState = translateTestState,
-                                            rulesState = rulesState,
-                                            hasCurrentVideo = hasCurrentVideo,
-                                            showKey = showKey,
-                                            onToggleShowKey = { showKey = !showKey },
-                                            baseUrlDraft = baseUrlDraft,
-                                            onBaseUrlChange = { baseUrlDraft = it },
-                                            apiKeyDraft = apiKeyDraft,
-                                            onApiKeyChange = { apiKeyDraft = it },
-                                            apiModelDraft = apiModelDraft,
-                                            onApiModelChange = { apiModelDraft = it },
-                                            onUpdateSettings = onUpdateSettings,
-                                            onTestApi = onTestApi,
-                                            onTestTranslateEngine = onTestTranslateEngine,
-                                            onCheckRulesUpdate = onCheckRulesUpdate,
-                                            onResetRules = onResetRules,
-                                            onResetInspectorGeometry = onResetInspectorGeometry,
-                                            onClearCache = onClearCache,
-                                            onClearTranslationCache = onClearTranslationCache,
-                                            onRetranslateCurrent = onRetranslateCurrent,
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        )
                     }
                 } else {
                     // Portrait / Compact: Pinned horizontal category tabs + detail pane
@@ -391,13 +409,14 @@ fun SettingsScreen(
                             targetState = selectedCategory,
                             transitionSpec = {
                                 val right = targetState.ordinal >= initialState.ordinal
-                                val dur = SubJumpMotion.FadeDurationMs
                                 if (SubJumpMotion.isMinimal) {
-                                    fadeIn(tween(dur)) togetherWith fadeOut(tween(dur))
+                                    fadeIn(tween(100)) togetherWith fadeOut(tween(80))
                                 } else {
-                                    (fadeIn(tween(dur)) + slideInHorizontally(tween(dur + 30)) { if (right) it / 10 else -it / 10 })
+                                    (fadeIn(tween(240, easing = SETTINGS_PANE_EASING)) +
+                                        slideInHorizontally(tween(280, easing = SETTINGS_PANE_EASING)) { if (right) it / 9 else -it / 9 })
                                         .togetherWith(
-                                            fadeOut(tween(dur / 2 + 20)) + slideOutHorizontally(tween(dur)) { if (right) -it / 12 else it / 12 }
+                                            fadeOut(tween(140, easing = SETTINGS_PANE_EASING)) +
+                                                slideOutHorizontally(tween(200, easing = SETTINGS_PANE_EASING)) { if (right) -it / 12 else it / 12 }
                                         )
                                 }
                             },
@@ -447,48 +466,343 @@ fun SettingsScreen(
     }
 }
 
+@Stable
+private data class SettingsPaneProps(
+    val settings: AppSettings,
+    val editLandscape: Boolean,
+    val apiTestState: ApiTestState,
+    val translateTestState: ApiTestState,
+    val rulesState: RulesState,
+    val hasCurrentVideo: Boolean,
+    val showKey: Boolean,
+    val baseUrlDraft: String,
+    val apiKeyDraft: String,
+    val apiModelDraft: String,
+)
+
+@Stable
+private class SettingsPaneCallbacks(
+    val onEditLandscapeChange: (Boolean) -> Unit,
+    val onToggleShowKey: () -> Unit,
+    val onBaseUrlChange: (String) -> Unit,
+    val onApiKeyChange: (String) -> Unit,
+    val onApiModelChange: (String) -> Unit,
+    val onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
+    val onTestApi: () -> Unit,
+    val onTestTranslateEngine: () -> Unit,
+    val onCheckRulesUpdate: () -> Unit,
+    val onResetRules: () -> Unit,
+    val onResetInspectorGeometry: () -> Unit,
+    val onClearCache: () -> Unit,
+    val onClearTranslationCache: () -> Unit,
+    val onRetranslateCurrent: () -> Unit,
+)
+
+@Composable
+private fun IsolatedSettingsCategoryPane(
+    category: SettingsCategory,
+    props: SettingsPaneProps,
+    callbacks: SettingsPaneCallbacks,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Column(
+            modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            SettingsCategoryContent(
+                category = category,
+                settings = props.settings,
+                editLandscape = props.editLandscape,
+                onEditLandscapeChange = callbacks.onEditLandscapeChange,
+                apiTestState = props.apiTestState,
+                translateTestState = props.translateTestState,
+                rulesState = props.rulesState,
+                hasCurrentVideo = props.hasCurrentVideo,
+                showKey = props.showKey,
+                onToggleShowKey = callbacks.onToggleShowKey,
+                baseUrlDraft = props.baseUrlDraft,
+                onBaseUrlChange = callbacks.onBaseUrlChange,
+                apiKeyDraft = props.apiKeyDraft,
+                onApiKeyChange = callbacks.onApiKeyChange,
+                apiModelDraft = props.apiModelDraft,
+                onApiModelChange = callbacks.onApiModelChange,
+                onUpdateSettings = callbacks.onUpdateSettings,
+                onTestApi = callbacks.onTestApi,
+                onTestTranslateEngine = callbacks.onTestTranslateEngine,
+                onCheckRulesUpdate = callbacks.onCheckRulesUpdate,
+                onResetRules = callbacks.onResetRules,
+                onResetInspectorGeometry = callbacks.onResetInspectorGeometry,
+                onClearCache = callbacks.onClearCache,
+                onClearTranslationCache = callbacks.onClearTranslationCache,
+                onRetranslateCurrent = callbacks.onRetranslateCurrent,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsCategoryPaneHost(
+    selectedCategory: SettingsCategory,
+    slideOffsetPx: Int,
+    props: SettingsPaneProps,
+    callbacks: SettingsPaneCallbacks,
+    modifier: Modifier = Modifier,
+) {
+    // Keep visited/pre-warmed panes mounted & snapshot-gated so switching categories performs
+    // ZERO recompositions and ZERO node inflation on the UI thread!
+    var mountedCategories by remember { mutableStateOf(setOf(selectedCategory)) }
+    var previousCategory by remember { mutableStateOf<SettingsCategory?>(null) }
+    var activeCategory by remember { mutableStateOf(selectedCategory) }
+    var slideDirection by remember { mutableStateOf(1f) }
+    val transitionProgress = remember { Animatable(1f) }
+
+    // Gentle staggered background pre-warming of remaining categories after Settings settles
+    LaunchedEffect(Unit) {
+        delay(320L)
+        for (cat in SettingsCategory.entries) {
+            if (cat !in mountedCategories) {
+                mountedCategories = mountedCategories + cat
+                delay(140L)
+            }
+        }
+    }
+
+    LaunchedEffect(selectedCategory) {
+        if (selectedCategory !in mountedCategories) {
+            mountedCategories = mountedCategories + selectedCategory
+        }
+        if (selectedCategory == activeCategory) return@LaunchedEffect
+        val from = activeCategory
+        previousCategory = from
+        activeCategory = selectedCategory
+        slideDirection = if (selectedCategory.ordinal >= from.ordinal) 1f else -1f
+        if (SubJumpMotion.isMinimal) {
+            transitionProgress.snapTo(1f)
+            previousCategory = null
+        } else {
+            transitionProgress.snapTo(0f)
+            transitionProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 230, easing = SETTINGS_PANE_EASING),
+            )
+            previousCategory = null
+        }
+    }
+
+    Box(modifier = modifier, contentAlignment = Alignment.TopCenter) {
+        SettingsCategory.entries.forEach { cat ->
+            if (cat in mountedCategories) {
+                val isCurrent = cat == activeCategory
+                val isExiting = cat == previousCategory && !isCurrent
+                androidx.compose.runtime.key(cat) {
+                    val gatedProps = remember { mutableStateOf(props) }
+                    if (isCurrent && gatedProps.value != props) {
+                        gatedProps.value = props
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(if (isCurrent) 2f else if (isExiting) 1f else 0f)
+                            .graphicsLayer {
+                                val p = transitionProgress.value
+                                when {
+                                    isCurrent -> {
+                                        alpha = p
+                                        translationY = (1f - p) * slideDirection * slideOffsetPx
+                                    }
+                                    isExiting -> {
+                                        alpha = (1f - p * 1.45f).coerceIn(0f, 1f)
+                                        translationY = -p * slideDirection * (slideOffsetPx * 0.45f)
+                                    }
+                                    else -> {
+                                        alpha = 0f
+                                        translationY = 0f
+                                    }
+                                }
+                            }
+                            .drawWithContent {
+                                if (isCurrent || (isExiting && transitionProgress.value < 0.72f)) {
+                                    drawContent()
+                                }
+                            }
+                            .then(
+                                if (!isCurrent) {
+                                    Modifier.pointerInput(Unit) {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                event.changes.forEach { it.consume() }
+                                            }
+                                        }
+                                    }
+                                } else Modifier
+                            ),
+                    ) {
+                        IsolatedSettingsCategoryPane(
+                            category = cat,
+                            props = gatedProps.value,
+                            callbacks = callbacks,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsCategoryRail(
+    selectedCategory: SettingsCategory,
+    onSelectCategory: (SettingsCategory) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val bounds = remember { FloatArray(SettingsCategory.entries.size * 2) { -1f } }
+    val indicatorTop = remember { Animatable(-1f) }
+    val indicatorHeight = remember { Animatable(0f) }
+
+    LaunchedEffect(selectedCategory) {
+        val idx = selectedCategory.ordinal
+        val targetTop = bounds[idx * 2]
+        val targetHeight = bounds[idx * 2 + 1]
+        if (targetTop < 0f || targetHeight <= 0f) return@LaunchedEffect
+        if (indicatorTop.value < 0f || SubJumpMotion.isMinimal) {
+            indicatorTop.snapTo(targetTop)
+            indicatorHeight.snapTo(targetHeight)
+        } else {
+            launch { indicatorTop.animateTo(targetTop, SubJumpMotion.SlidePillFloat) }
+            if (abs(indicatorHeight.value - targetHeight) > 1f) {
+                launch { indicatorHeight.animateTo(targetHeight, SubJumpMotion.SlidePillFloat) }
+            }
+        }
+    }
+
+    val capsuleBg = SubJumpColors.AccentSoft
+    val capsuleBorder = SubJumpColors.AccentBorder
+    val accentColor = SubJumpColors.Accent
+
+    Column(
+        modifier = Modifier
+            .width(232.dp)
+            .fillMaxHeight()
+            .background(SubJumpColors.Surface)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 14.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .drawBehind {
+                    val top = indicatorTop.value
+                    val h = indicatorHeight.value
+                    if (top < 0f || h <= 0f) return@drawBehind
+                    val radiusPx = 12.dp.toPx()
+                    val corner = CornerRadius(radiusPx, radiusPx)
+                    drawRoundRect(
+                        color = capsuleBg,
+                        topLeft = Offset(0f, top),
+                        size = Size(size.width, h),
+                        cornerRadius = corner,
+                    )
+                    val strokePx = 1.dp.toPx()
+                    val half = strokePx * 0.5f
+                    drawRoundRect(
+                        color = capsuleBorder,
+                        topLeft = Offset(half, top + half),
+                        size = Size(size.width - strokePx, h - strokePx),
+                        cornerRadius = corner,
+                        style = Stroke(width = strokePx),
+                    )
+                    val barW = 3.dp.toPx()
+                    val barH = 22.dp.toPx().coerceAtMost(h)
+                    val barX = 12.dp.toPx()
+                    val barY = top + (h - barH) * 0.5f
+                    drawRoundRect(
+                        color = accentColor,
+                        topLeft = Offset(barX, barY),
+                        size = Size(barW, barH),
+                        cornerRadius = CornerRadius(barW * 0.5f, barW * 0.5f),
+                    )
+                },
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            SettingsCategory.entries.forEach { cat ->
+                CategorySidebarItem(
+                    category = cat,
+                    selected = cat == selectedCategory,
+                    onClick = { onSelectCategory(cat) },
+                    modifier = Modifier.onGloballyPositioned { coords ->
+                        val idx = cat.ordinal
+                        val y = coords.positionInParent().y
+                        val h = coords.size.height.toFloat()
+                        if (h > 0f) {
+                            bounds[idx * 2] = y
+                            bounds[idx * 2 + 1] = h
+                            if (cat == selectedCategory && indicatorTop.value < 0f) {
+                                scope.launch {
+                                    indicatorTop.snapTo(y)
+                                    indicatorHeight.snapTo(h)
+                                }
+                            }
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun CategorySidebarItem(
     category: SettingsCategory,
     selected: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    // Instant highlight switch (no lagging color trail when jumping between categories)
-    val bg = if (selected) SubJumpColors.AccentSoft else Color.Transparent
-    val border = if (selected) SubJumpColors.AccentBorder else Color.Transparent
     val iconTint = if (selected) SubJumpColors.Accent else SubJumpColors.TextSecondary
+    val titleColor = if (selected) SubJumpColors.TextPrimary else SubJumpColors.TextSecondary
+    val iconScaleState = animateFloatAsState(
+        targetValue = if (selected && !SubJumpMotion.isMinimal) 1.08f else 1f,
+        animationSpec = SubJumpMotion.SnappyPop,
+        label = "cat_icon_scale",
+    )
 
     BouncySurface(
         onClick = onClick,
         shape = RoundedCornerShape(12.dp),
-        color = bg,
-        borderColor = border,
+        color = Color.Transparent,
+        borderColor = Color.Transparent,
         animateColors = false,
         pressedScale = 0.96f,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .width(3.dp)
-                    .height(if (selected) 22.dp else 0.dp)
-                    .clip(CircleShape)
-                    .background(SubJumpColors.Accent),
-            )
+            Spacer(modifier = Modifier.width(3.dp))
             Icon(
                 imageVector = category.icon,
                 contentDescription = null,
                 tint = iconTint,
-                modifier = Modifier.size(17.dp),
+                modifier = Modifier
+                    .size(17.dp)
+                    .graphicsLayer {
+                        val s = iconScaleState.value
+                        scaleX = s
+                        scaleY = s
+                    },
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
                     text = category.title,
-                    color = if (selected) SubJumpColors.TextPrimary else SubJumpColors.TextSecondary,
+                    color = titleColor,
                     fontSize = 13.5.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1,
@@ -905,6 +1219,21 @@ private fun SettingsCategoryContent(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(settings.scrollMotionMode.descriptionZh, color = SubJumpColors.TextMuted, fontSize = 11.5.sp)
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("字幕切换动效", color = SubJumpColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    SubJumpSegmentedControl(
+                        options = ScrollEasingStyle.entries,
+                        selectedOption = settings.scrollEasingStyle,
+                        onSelect = { style -> onUpdateSettings { it.copy(scrollEasingStyle = style) } },
+                        label = { it.labelZh },
+                        height = 36.dp,
+                        fontSize = 12.sp,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(settings.scrollEasingStyle.descriptionZh, color = SubJumpColors.TextMuted, fontSize = 11.5.sp)
+                    SubtitleMotionLivePreview(style = settings.scrollEasingStyle)
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1524,7 +1853,7 @@ private fun SettingsCategoryContent(
                     ) {
                         Icon(SubJumpIcons.Translate, contentDescription = null, tint = SubJumpColors.TextSecondary, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("清理翻译缓存", color = SubJumpColors.TextPrimary, fontSize = 12.5.sp)
+                        Text("清理翻译与 AI 缓存", color = SubJumpColors.TextPrimary, fontSize = 12.5.sp)
                     }
                     OutlinedButton(
                         onClick = onClearCache,
@@ -1533,7 +1862,7 @@ private fun SettingsCategoryContent(
                     ) {
                         Icon(SubJumpIcons.Trash, contentDescription = null, tint = SubJumpColors.TextSecondary, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("清理网页缓存", color = SubJumpColors.TextPrimary, fontSize = 12.5.sp)
+                        Text("清理网页、封面与音频缓存", color = SubJumpColors.TextPrimary, fontSize = 12.5.sp)
                     }
                 }
             }
@@ -1780,6 +2109,179 @@ private fun ThemePreviewCard(
                     fontSize = 10.5.sp,
                     maxLines = 1,
                 )
+            }
+        }
+    }
+}
+
+private val PREVIEW_SAMPLE_CUES = listOf(
+    "Let's break down how native speakers connect words." to "来看看母语者是如何自然连读的。",
+    "Notice the rhythm slows gently at the end." to "注意句尾的节奏会柔和地慢下来。",
+    "Tap any mode above to feel the glide live." to "点击上方不同动效，实时感受切句手感。",
+    "Every transition stays silky at 120 frames per second." to "每一次字幕切换都保持 120 帧丝滑跟手。",
+)
+
+@Composable
+private fun SubtitleMotionLivePreview(style: ScrollEasingStyle) {
+    val density = LocalDensity.current
+    val rowHeightDp = 58.dp
+    val rowGapDp = 6.dp
+    val rowStepPx = remember(density) { with(density) { (rowHeightDp + rowGapDp).toPx() } }
+
+    var activeIdx by remember { mutableIntStateOf(1) }
+    var replayNonce by remember { mutableIntStateOf(0) }
+    val scrollOffsetPx = remember { Animatable(rowStepPx) }
+    val markerIdx = remember { Animatable(1f) }
+
+    // Immediately demonstrate the newly selected curve when user switches modes or taps preview
+    LaunchedEffect(style, replayNonce) {
+        val next = if (activeIdx >= PREVIEW_SAMPLE_CUES.lastIndex) 0 else activeIdx + 1
+        activeIdx = next
+    }
+
+    LaunchedEffect(activeIdx, style) {
+        val targetOffset = activeIdx * rowStepPx
+        val delta = targetOffset - scrollOffsetPx.value
+        launch {
+            scrollOffsetPx.animateTo(
+                targetValue = targetOffset,
+                animationSpec = buildSubtitleScrollSpec(delta = delta, rate = 1f, style = style),
+            )
+        }
+        launch {
+            markerIdx.animateTo(
+                targetValue = activeIdx.toFloat(),
+                animationSpec = buildSubtitleMarkerSpec(style),
+            )
+        }
+    }
+
+    val accentColor = SubJumpColors.Accent
+    val accentHalo = SubJumpColors.Accent.copy(alpha = 0.24f)
+    val focusSpec = remember(style, SubJumpMotion.profile) { buildSubtitleFocusSpec(style) }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = SubJumpColors.Canvas,
+        border = BorderStroke(1.dp, SubJumpColors.Border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { replayNonce += 1 },
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "实时手感预览（轻触模拟下一句）",
+                    color = SubJumpColors.TextMuted,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = style.labelZh,
+                    color = SubJumpColors.Accent,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(126.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .clipToBounds()
+                    .drawBehind {
+                        // Draw liquid-stretch left accent pill synced with scrollOffsetPx & markerIdx
+                        val anchorY = size.height * 0.5f
+                        val barCenterY = anchorY + markerIdx.value * rowStepPx - scrollOffsetPx.value
+                        val inFlight = if (style == ScrollEasingStyle.CRISP_SNAP) {
+                            0f
+                        } else {
+                            abs(activeIdx.toFloat() - markerIdx.value).coerceIn(0f, 1f)
+                        }
+                        val barH = 32.dp.toPx() + inFlight * 20.dp.toPx()
+                        val barW = 3.5.dp.toPx()
+                        val barX = 4.dp.toPx()
+                        drawRoundRect(
+                            color = accentHalo,
+                            topLeft = Offset(barX - 2.dp.toPx(), barCenterY - barH * 0.5f - 3.dp.toPx()),
+                            size = Size(barW + 4.dp.toPx(), barH + 6.dp.toPx()),
+                            cornerRadius = CornerRadius(barW, barW),
+                        )
+                        drawRoundRect(
+                            color = accentColor,
+                            topLeft = Offset(barX, barCenterY - barH * 0.5f),
+                            size = Size(barW, barH),
+                            cornerRadius = CornerRadius(barW * 0.5f, barW * 0.5f),
+                        )
+                    },
+            ) {
+                PREVIEW_SAMPLE_CUES.forEachIndexed { idx, (en, zh) ->
+                    val isActive = idx == activeIdx
+                    val pState = animateFloatAsState(
+                        targetValue = if (isActive) 1f else 0f,
+                        animationSpec = focusSpec,
+                        label = "preview_focus_$idx",
+                    )
+                    val targetScale = when {
+                        style == ScrollEasingStyle.SPRING_ELASTIC -> if (isActive) 1.022f else 0.982f
+                        style == ScrollEasingStyle.CRISP_SNAP -> 1f
+                        else -> if (isActive) 1.012f else 0.988f
+                    }
+                    val scaleState = animateFloatAsState(
+                        targetValue = targetScale,
+                        animationSpec = focusSpec,
+                        label = "preview_scale_$idx",
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .fillMaxWidth()
+                            .height(rowHeightDp)
+                            .padding(start = 13.dp, end = 4.dp)
+                            .graphicsLayer {
+                                translationY = idx * rowStepPx - scrollOffsetPx.value
+                                val s = scaleState.value
+                                scaleX = s
+                                scaleY = s
+                                transformOrigin = TransformOrigin(0.06f, 0.5f)
+                                alpha = 0.38f + 0.62f * pState.value.coerceIn(0f, 1f)
+                            }
+                            .clip(RoundedCornerShape(10.dp))
+                            .drawBehind {
+                                val p = pState.value.coerceIn(0f, 1f)
+                                if (p > 0.01f) {
+                                    val r = CornerRadius(10.dp.toPx(), 10.dp.toPx())
+                                    drawRoundRect(SubJumpColors.SurfaceElevated.copy(alpha = p), cornerRadius = r)
+                                }
+                            }
+                            .padding(horizontal = 11.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = en,
+                                color = if (isActive) SubJumpColors.TextPrimary else SubJumpColors.TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = zh,
+                                color = if (isActive) SubJumpColors.CueTranslationActive else SubJumpColors.TextMuted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

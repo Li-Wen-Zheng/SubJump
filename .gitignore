@@ -34,6 +34,11 @@ Thumbs.db
 # android app
 android/.gradle/
 android/local.properties
+android/keystore.properties
+android/*.jks
+android/*.keystore
+android/app/*.jks
+android/app/*.keystore
 android/build/
 android/app/build/
 android/app/src/main/assets/subjump-bridge.js

@@ -122,6 +122,8 @@ private fun Int.scaledSp(scale: Float): TextUnit = (this.toFloat() * scale).sp
 
 @Composable
 fun InspectorDialog(
+    origin: androidx.compose.ui.geometry.Offset,
+    showing: Boolean,
     state: InspectorState,
     cueTranslation: String?,
     isCueLooping: Boolean,
@@ -149,7 +151,8 @@ fun InspectorDialog(
     onOpenSettings: () -> Unit,
 ) {
     var entered by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { entered = true }
+    val anchor = remember { origin }
+    LaunchedEffect(showing) { entered = showing }
     val density = LocalDensity.current
     val config = LocalConfiguration.current
     val view = LocalView.current
@@ -158,15 +161,15 @@ fun InspectorDialog(
 
     val enterProgressState = animateFloatAsState(
         targetValue = if (entered) 1f else 0f,
-        animationSpec = SubJumpMotion.ModalEnter,
+        animationSpec = tween(if (showing) 240 else 155),
         label = "inspector_enter_p",
     )
     val alphaState = animateFloatAsState(
         targetValue = if (entered) 1f else 0f,
-        animationSpec = tween(SubJumpMotion.FadeDurationMs),
+        animationSpec = tween(if (showing) 160 else 135),
         label = "inspector_alpha",
     )
-    val slidePx = with(density) { 18.dp.toPx() }
+
 
     val defaultWidthDp = when {
         !isLandscape -> 420f
@@ -409,14 +412,13 @@ fun InspectorDialog(
                     }
                     .graphicsLayer {
                         val ep = enterProgressState.value
-                        val baseScale = 0.93f + 0.07f * ep
+                        val baseScale = if (SubJumpMotion.isMinimal) 1f else 0.42f + 0.58f * ep
                         val s = baseScale * liftScaleState.value
                         scaleX = s
                         scaleY = s
-                        if (isLandscape) {
-                            translationX = (1f - ep) * (if (anchorLeft) -slidePx else slidePx)
-                        } else {
-                            translationY = (1f - ep) * slidePx
+                        if (!SubJumpMotion.isMinimal && anchor != androidx.compose.ui.geometry.Offset.Zero) {
+                            translationX = (1f - ep) * (anchor.x - offsetX.value - size.width / 2)
+                            translationY = (1f - ep) * (anchor.y - offsetY.value - size.height / 2)
                         }
                         alpha = if (positionedOnce) alphaState.value else 0f
                     },

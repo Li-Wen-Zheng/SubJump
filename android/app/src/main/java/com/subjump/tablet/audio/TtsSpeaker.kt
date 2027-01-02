@@ -2,9 +2,13 @@ package com.subjump.tablet.audio
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Build
 import android.speech.tts.TextToSpeech
+import com.subjump.tablet.network.SharedHttpClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -12,7 +16,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.security.MessageDigest
@@ -33,7 +36,10 @@ class TtsSpeaker(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val playGeneration = AtomicLong(0L)
 
-    private val httpClient = OkHttpClient.Builder()
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private var activeFocusRequest: AudioFocusRequest? = null
+
+    private val httpClient = SharedHttpClient.newBuilder()
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
         .followRedirects(true)
@@ -210,6 +216,7 @@ class TtsSpeaker(context: Context) {
                             mediaPlayer = null
                         }
                     }
+                    abandonAudioFocus()
                     runCatching { player.release() }
                 }
                 setOnErrorListener { player, _, _ ->
@@ -218,6 +225,7 @@ class TtsSpeaker(context: Context) {
                             mediaPlayer = null
                         }
                     }
+                    abandonAudioFocus()
                     runCatching { player.release() }
                     true
                 }
@@ -234,6 +242,7 @@ class TtsSpeaker(context: Context) {
                     }
                 }
                 mediaPlayer = mp
+                requestAudioFocus()
                 mp.start()
             }
             true
@@ -260,6 +269,40 @@ class TtsSpeaker(context: Context) {
         return if (rc == TextToSpeech.ERROR) "朗读失败，请检查网络连接或系统音量" else null
     }
 
+    private fun requestAudioFocus() {
+        val am = audioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .build()
+            activeFocusRequest = req
+            runCatching { am.requestAudioFocus(req) }
+        } else {
+            @Suppress("DEPRECATION")
+            runCatching {
+                am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            }
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        val am = audioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            activeFocusRequest?.let { req ->
+                runCatching { am.abandonAudioFocusRequest(req) }
+            }
+            activeFocusRequest = null
+        } else {
+            @Suppress("DEPRECATION")
+            runCatching { am.abandonAudioFocus(null) }
+        }
+    }
+
     private fun stopAudioLocked() {
         synchronized(playerLock) {
             mediaPlayer?.let { mp ->
@@ -270,7 +313,13 @@ class TtsSpeaker(context: Context) {
             }
             mediaPlayer = null
         }
+        abandonAudioFocus()
         runCatching { tts?.stop() }
+    }
+
+    suspend fun clearAudioCache() = withContext(Dispatchers.IO) {
+        stopAudioLocked()
+        cacheDir.listFiles()?.forEach { runCatching { it.delete() } }
     }
 
     private fun pruneCacheIfNeeded() {

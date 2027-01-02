@@ -1,13 +1,20 @@
 package com.subjump.tablet
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.AnimatorSet
+import android.animation.ObjectAnimator
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.PathInterpolator
 import android.widget.EditText
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -53,6 +60,9 @@ import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,8 +84,10 @@ import com.subjump.tablet.ui.components.HomeBottomNavBar
 import com.subjump.tablet.ui.components.HomeNavigationRail
 import com.subjump.tablet.ui.components.HomeTopBar
 import com.subjump.tablet.ui.components.InspectorDialog
+import com.subjump.tablet.ui.components.NativeHomeFeedScreen
 import com.subjump.tablet.ui.components.SplitDragHandle
 import com.subjump.tablet.ui.components.StartupHomeSkeletonOverlay
+import com.subjump.tablet.ui.components.SubJumpSplashOverlay
 import com.subjump.tablet.ui.components.SubtitlePanel
 import com.subjump.tablet.ui.components.WatchStageSkeletonOverlay
 import com.subjump.tablet.ui.screens.ReviewScreen
@@ -99,6 +111,13 @@ class MainActivity : ComponentActivity() {
     private val viewModel: SubJumpViewModel by viewModels()
     private lateinit var webController: YouTubeWebViewController
 
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+        if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+            viewModel.touchOrigin = androidx.compose.ui.geometry.Offset(event.x, event.y)
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
     private var isFullscreen by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -107,6 +126,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        installNaturalSplashExitAnimation()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
         }
@@ -172,23 +192,71 @@ class MainActivity : ComponentActivity() {
                 hapticsEnabled = settings.hapticsEnabled,
                 tactileSoundEnabled = settings.tactileSoundEnabled,
             ) {
-                SubJumpAppRoot(
-                    viewModel = viewModel,
-                    webController = webController,
-                    isFullscreen = isFullscreen,
-                    onLightSystemBarsChanged = { isLight ->
-                        val insetsCtrl = WindowCompat.getInsetsController(window, window.decorView)
-                        insetsCtrl.isAppearanceLightStatusBars = isLight
-                        insetsCtrl.isAppearanceLightNavigationBars = isLight
-                    },
-                    onKeepScreenOnChanged = { keepOn ->
-                        if (keepOn) {
-                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                        } else {
-                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                var showLaunchSplash by remember { mutableStateOf(true) }
+                var revealStarted by remember { mutableStateOf(false) }
+                var entranceDone by remember { mutableStateOf(false) }
+                val appEntrance = remember { androidx.compose.animation.core.Animatable(0f) }
+                val density = LocalDensity.current
+                val wipeSlidePx = remember(density) { with(density) { (-34.dp).toPx() } }
+                LaunchedEffect(revealStarted) {
+                    if (revealStarted) {
+                        // Long-tail ExpoOut follow-through: starts the exact millisecond the white arrow
+                        // begins wiping (t=770ms) and glides ~150ms past curtain exit to a silky soft settle.
+                        appEntrance.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(
+                                durationMillis = 620,
+                                easing = androidx.compose.animation.core.CubicBezierEasing(0.12f, 1.0f, 0.22f, 1.0f),
+                            ),
+                        )
+                        entranceDone = true
+                    }
+                }
+                Box(modifier = Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color(0xFF141821))) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                if (!entranceDone) {
+                                    val p = appEntrance.value
+                                    translationX = wipeSlidePx * (1f - p)
+                                }
+                            },
+                    ) {
+                        SubJumpAppRoot(
+                            viewModel = viewModel,
+                            webController = webController,
+                            isFullscreen = isFullscreen,
+                            onLightSystemBarsChanged = { isLight ->
+                                val insetsCtrl = WindowCompat.getInsetsController(window, window.decorView)
+                                insetsCtrl.isAppearanceLightStatusBars = isLight
+                                insetsCtrl.isAppearanceLightNavigationBars = isLight
+                            },
+                            onKeepScreenOnChanged = { keepOn ->
+                                if (keepOn) {
+                                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                                } else {
+                                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                                }
+                            },
+                        )
+                        // Soft exposure scrim over revealed app content (reads Animatable ONLY in Draw phase -> 0 recompositions)
+                        if (revealStarted && !entranceDone) {
+                            androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                                val dimAlpha = 0.26f * (1f - appEntrance.value)
+                                if (dimAlpha > 0.004f) {
+                                    drawRect(color = androidx.compose.ui.graphics.Color(0xFF141821).copy(alpha = dimAlpha))
+                                }
+                            }
                         }
-                    },
-                )
+                    }
+                    if (showLaunchSplash) {
+                        SubJumpSplashOverlay(
+                            onRevealStart = { revealStarted = true },
+                            onFinished = { showLaunchSplash = false },
+                        )
+                    }
+                }
             }
         }
     }
@@ -201,12 +269,25 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
-        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            val shared = intent.getStringExtra(Intent.EXTRA_TEXT)
-            if (!shared.isNullOrBlank()) {
-                val handled = viewModel.openSharedYouTubeText(shared)
-                if (!handled) {
-                    viewModel.showToast("未在分享内容中识别到 YouTube 链接")
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                if (intent.type == "text/plain") {
+                    val shared = intent.getStringExtra(Intent.EXTRA_TEXT)
+                    if (!shared.isNullOrBlank()) {
+                        val handled = viewModel.openSharedYouTubeText(shared)
+                        if (!handled) {
+                            viewModel.showToast("未在分享内容中识别到 YouTube 链接")
+                        }
+                    }
+                }
+            }
+            Intent.ACTION_VIEW -> {
+                val url = intent.dataString
+                if (!url.isNullOrBlank()) {
+                    val handled = viewModel.openSharedYouTubeText(url)
+                    if (!handled) {
+                        viewModel.showToast("未识别到有效的 YouTube 视频链接")
+                    }
                 }
             }
         }
@@ -278,6 +359,10 @@ class MainActivity : ComponentActivity() {
                         viewModel.toggleVideoOverlay()
                         return true
                     }
+                    KeyEvent.KEYCODE_M -> {
+                        viewModel.toggleShadowingPanel()
+                        return true
+                    }
                 }
             }
         }
@@ -312,12 +397,25 @@ class MainActivity : ComponentActivity() {
             params.preferredRefreshRate = requested
             window.attributes = params
         }
-        webController.requestFrameRate(requested)
+        if (::webController.isInitialized) {
+            webController.requestFrameRate(requested)
+        }
         if (Build.VERSION.SDK_INT >= 35) {
             window.setFrameRateBoostOnTouchEnabled(true)
             window.setFrameRatePowerSavingsBalanced(!highRefresh)
             root.requestedFrameRate = if (highRefresh) preferred else android.view.View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
-            webController.geckoView.requestedFrameRate = root.requestedFrameRate
+            if (::webController.isInitialized) {
+                webController.geckoView.requestedFrameRate = root.requestedFrameRate
+            }
+        }
+    }
+
+    private fun installNaturalSplashExitAnimation() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        // Immediately hand off from Android 12+ system SplashScreen to our pixel-aligned
+        // Compose SubJumpSplashOverlay so the two animations never fight or double-render.
+        splashScreen.setOnExitAnimationListener { splashView ->
+            runCatching { splashView.remove() }
         }
     }
 
@@ -340,9 +438,12 @@ private fun SubJumpAppRoot(
     val canGoBack by viewModel.canGoBack.collectAsState()
     val showWebHeader by viewModel.showWebHeader.collectAsState()
     val lastWatched by viewModel.lastWatched.collectAsState()
+    val watchHistory by viewModel.watchHistory.collectAsState()
     val continueDismissed by viewModel.continueBannerDismissed.collectAsState()
     val initialHomeReady by viewModel.initialHomeReady.collectAsState()
     val watchTransitioning by viewModel.watchTransitioning.collectAsState()
+    val inspecting by viewModel.inspector.collectAsState()
+    val shadowing by viewModel.shadowing.collectAsState()
     val playback by viewModel.playback.collectAsState()
     val phraseMatcher by viewModel.phraseMatcher.collectAsState()
     val tracks by viewModel.tracks.collectAsState()
@@ -360,8 +461,12 @@ private fun SubJumpAppRoot(
     val config = LocalConfiguration.current
     val density = LocalDensity.current
     val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val showHomeShell = !playback.isWatchPage && !isFullscreen
-    val showSplitStudy = playback.isWatchPage && playback.studyMode && !isFullscreen
+    val showPlayer = playback.isWatchPage || watchTransitioning
+    val showHomeShell = !showPlayer && !isFullscreen
+    val showNativeDiscoverHome = showHomeShell &&
+        HomeNavDestination.fromWebPath(currentWebPath) == HomeNavDestination.DISCOVER &&
+        !showWebHeader
+    val showSplitStudy = showPlayer && playback.studyMode && !isFullscreen
     val subtitleOnLeft = isLandscape && showSplitStudy && settings.subtitlePanelOnLeft
     val expandedRail = isLandscape && config.screenWidthDp >= 960
     val showContinueStrip = showHomeShell &&
@@ -400,14 +505,17 @@ private fun SubJumpAppRoot(
     )
 
     // movableContentOf keeps GeckoView's AndroidView alive with zero Surface destruction when flipping Left <-> Right!
+    var cover by remember { mutableStateOf<Pair<android.graphics.Bitmap, androidx.compose.ui.geometry.Rect>?>(null) }
+    var destination by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
     val movableWebStage = remember(webController) {
         movableContentOf<WebStageState> { state ->
-            Box(modifier = state.modifier.background(SubJumpColors.Canvas)) {
+            Box(modifier = state.modifier.background(SubJumpColors.Canvas).onGloballyPositioned { destination = it.boundsInRoot() }) {
                 PersistentWebViewHost(
                     webController = webController,
                     layoutNonce = state.layoutNonce,
                 )
 
+                if (state.coveringPlayer) Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black))
                 androidx.compose.animation.AnimatedVisibility(
                     visible = state.isWatchTransitioning,
                     enter = fadeIn(tween(70)),
@@ -417,17 +525,43 @@ private fun SubJumpAppRoot(
                     WatchStageSkeletonOverlay()
                 }
 
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = state.showStartupSkeleton,
-                    exit = fadeOut(tween(160)),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    StartupHomeSkeletonOverlay(isLandscape = state.isLandscape)
+                if (state.showNativeDiscoverHome) {
+                    val displayedHomeVideos by viewModel.displayedHomeVideos.collectAsState()
+                    val homeCategoryChips by viewModel.homeCategoryChips.collectAsState()
+                    val pendingFreshHomeVideos by viewModel.pendingFreshHomeVideos.collectAsState()
+                    val homeFeedRefreshing by viewModel.homeFeedRefreshing.collectAsState()
+                    val footer by viewModel.feedFooter.collectAsState()
+                    NativeHomeFeedScreen(
+                        owner = viewModel,
+                        onCover = { bitmap, bounds -> if (!SubJumpMotion.isMinimal) cover = bitmap to bounds },
+                        footer = footer,
+                        items = displayedHomeVideos,
+                        chips = homeCategoryChips,
+                        pendingFreshCount = pendingFreshHomeVideos.size,
+                        isRefreshing = homeFeedRefreshing,
+                        isLandscape = state.isLandscape,
+                        getMemoryBitmap = viewModel.homeFeedCacheStore::getMemoryBitmap,
+                        loadOrFetchBitmap = viewModel.homeFeedCacheStore::loadOrFetchBitmap,
+                        onApplyPendingFresh = viewModel::applyPendingFreshHome,
+                        onRefresh = viewModel::refreshNativeHomeFeed,
+                        onSelectChip = viewModel::selectHomeCategoryChip,
+                        onLoadMore = viewModel::loadMoreNativeHomeFeed,
+                        onSelectVideo = viewModel::openCachedHomeVideo,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = state.showStartupSkeleton,
+                        exit = fadeOut(tween(180)),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        StartupHomeSkeletonOverlay(isLandscape = state.isLandscape)
+                    }
                 }
 
                 PageLoadingBarHost(
                     progressFlow = viewModel.pageLoadProgress,
-                    initialHomeReady = state.initialHomeReady,
+                    initialHomeReady = state.initialHomeReady && !state.isWatchPage,
                     modifier = Modifier.align(Alignment.TopStart),
                 )
             }
@@ -450,7 +584,9 @@ private fun SubJumpAppRoot(
                         dueCount = dueCount,
                         expanded = expandedRail,
                         resume = lastWatched.takeIf { showContinueStrip },
+                        watchHistory = watchHistory,
                         onResume = viewModel::resumeLastWatched,
+                        onSelectHistory = viewModel::openHistoryVideo,
                         onDismiss = viewModel::dismissContinueBanner,
                         onSelectDestination = viewModel::navigateToYouTubeSection,
                         onOpenReview = { viewModel.navigateTo(AppScreen.REVIEW) },
@@ -474,7 +610,9 @@ private fun SubJumpAppRoot(
                         ContinueWatchingStrip(
                             lastWatched = lastWatched,
                             visible = showContinueStrip && !expandedRail,
+                            watchHistory = watchHistory,
                             onResume = viewModel::resumeLastWatched,
+                            onSelectHistory = viewModel::openHistoryVideo,
                             onDismiss = viewModel::dismissContinueBanner,
                         )
                     }
@@ -502,6 +640,11 @@ private fun SubJumpAppRoot(
                                     translations = translations,
                                     activeCueIndex = playback.activeCueIndex,
                                     loopCueIndex = if (playback.loopCue) playback.loopCueIndex else -1,
+                                    loopCueEndIndex = if (playback.loopCue) playback.effectiveLoopEndIndex else -1,
+                                    shadowingState = shadowing,
+                                    paused = playback.paused,
+                                    inspecting = inspecting != null,
+                                    rate = playback.playbackRate,
                                     wordProgressFlow = viewModel.wordProgress,
                                     currentTimeFlow = viewModel.playbackTimeSec,
                                     phraseMatcher = phraseMatcher,
@@ -522,6 +665,17 @@ private fun SubJumpAppRoot(
                                     onToggleMaskTranslations = viewModel::toggleMaskSidebarTranslation,
                                     onSeekToCue = viewModel::seekToCue,
                                     onToggleLoopCueAt = viewModel::toggleLoopCueAt,
+                                    onSetLoopRangeEndAt = viewModel::setLoopRangeEndAt,
+                                    onExtendLoopRangeBy = viewModel::extendLoopRangeBy,
+                                    onClearLoopRange = viewModel::clearLoopRange,
+                                    onToggleShadowing = { viewModel.toggleShadowingPanel() },
+                                    onStartShadowingRecording = viewModel::startShadowingRecording,
+                                    onStopShadowingRecording = viewModel::stopShadowingRecording,
+                                    onPlayShadowingOriginal = viewModel::playShadowingOriginal,
+                                    onPlayShadowingRecording = viewModel::playShadowingRecording,
+                                    onPlayShadowingCompare = viewModel::playShadowingCompare,
+                                    onStopShadowing = viewModel::stopShadowing,
+                                    onShadowingPermissionDenied = { viewModel.showToast("需要麦克风权限才能使用跟读录音对比") },
                                     onWordTapped = viewModel::inspectSelection,
                                     onExtractSentence = viewModel::extractSentenceExpressions,
                                     onUpdateSettings = viewModel::updateSettings,
@@ -543,11 +697,14 @@ private fun SubJumpAppRoot(
 
                             movableWebStage(
                                 WebStageState(
+                                    isWatchPage = showPlayer,
                                     modifier = Modifier
                                         .weight(if (showSplitStudy) activeLandscapeRatio else 1f)
                                         .fillMaxHeight(),
                                     layoutNonce = if (showSplitStudy) landscapeRatio else 1f,
-                                    isWatchTransitioning = watchTransitioning && !isFullscreen,
+                                    coveringPlayer = watchTransitioning && cover != null && !isFullscreen,
+                                    isWatchTransitioning = watchTransitioning && cover == null && !isFullscreen,
+                                    showNativeDiscoverHome = showNativeDiscoverHome && activeScreen == AppScreen.WATCH,
                                     showStartupSkeleton = !initialHomeReady && showHomeShell && activeScreen == AppScreen.WATCH,
                                     isLandscape = true,
                                     initialHomeReady = initialHomeReady,
@@ -575,6 +732,11 @@ private fun SubJumpAppRoot(
                                     translations = translations,
                                     activeCueIndex = playback.activeCueIndex,
                                     loopCueIndex = if (playback.loopCue) playback.loopCueIndex else -1,
+                                    loopCueEndIndex = if (playback.loopCue) playback.effectiveLoopEndIndex else -1,
+                                    shadowingState = shadowing,
+                                    paused = playback.paused,
+                                    inspecting = inspecting != null,
+                                    rate = playback.playbackRate,
                                     wordProgressFlow = viewModel.wordProgress,
                                     currentTimeFlow = viewModel.playbackTimeSec,
                                     phraseMatcher = phraseMatcher,
@@ -595,6 +757,17 @@ private fun SubJumpAppRoot(
                                     onToggleMaskTranslations = viewModel::toggleMaskSidebarTranslation,
                                     onSeekToCue = viewModel::seekToCue,
                                     onToggleLoopCueAt = viewModel::toggleLoopCueAt,
+                                    onSetLoopRangeEndAt = viewModel::setLoopRangeEndAt,
+                                    onExtendLoopRangeBy = viewModel::extendLoopRangeBy,
+                                    onClearLoopRange = viewModel::clearLoopRange,
+                                    onToggleShadowing = { viewModel.toggleShadowingPanel() },
+                                    onStartShadowingRecording = viewModel::startShadowingRecording,
+                                    onStopShadowingRecording = viewModel::stopShadowingRecording,
+                                    onPlayShadowingOriginal = viewModel::playShadowingOriginal,
+                                    onPlayShadowingRecording = viewModel::playShadowingRecording,
+                                    onPlayShadowingCompare = viewModel::playShadowingCompare,
+                                    onStopShadowing = viewModel::stopShadowing,
+                                    onShadowingPermissionDenied = { viewModel.showToast("需要麦克风权限才能使用跟读录音对比") },
                                     onWordTapped = viewModel::inspectSelection,
                                     onExtractSentence = viewModel::extractSentenceExpressions,
                                     onUpdateSettings = viewModel::updateSettings,
@@ -604,10 +777,10 @@ private fun SubJumpAppRoot(
                         }
                     }
 
-                    if (playback.isWatchPage && !isFullscreen) {
+                    if (showPlayer && !isFullscreen) {
                         ControlDock(
                             playback = playback,
-                            playbackTimeFlow = viewModel.playbackTimeSec,
+                            playbackTimeFlow = viewModel.playbackTimeSec, cues = cues,
                             speedPresets = settings.speedPresets,
                             dueCount = dueCount,
                             isLandscape = true,
@@ -619,6 +792,8 @@ private fun SubJumpAppRoot(
                             onSeekToSeconds = viewModel::seekToSeconds,
                             onPrevCue = viewModel::prevCue,
                             onReplayCue = viewModel::replayCue,
+                            onSlowReplay = viewModel::holdSlowReplay,
+                            onToggleVideoOverlay = viewModel::toggleVideoOverlay,
                             onTogglePlay = viewModel::togglePlay,
                             onNextCue = viewModel::nextCue,
                             onToggleLoop = viewModel::toggleLoopCue,
@@ -649,7 +824,9 @@ private fun SubJumpAppRoot(
                     ContinueWatchingStrip(
                         lastWatched = lastWatched,
                         visible = showContinueStrip,
+                        watchHistory = watchHistory,
                         onResume = viewModel::resumeLastWatched,
+                        onSelectHistory = viewModel::openHistoryVideo,
                         onDismiss = viewModel::dismissContinueBanner,
                     )
                 }
@@ -669,11 +846,14 @@ private fun SubJumpAppRoot(
                     Column(modifier = Modifier.fillMaxSize()) {
                         movableWebStage(
                             WebStageState(
+                                isWatchPage = showPlayer,
                                 modifier = Modifier
                                     .weight(if (showSplitStudy) activePortraitRatio else 1f)
                                     .fillMaxWidth(),
                                 layoutNonce = if (showSplitStudy) portraitRatio else 1f,
-                                isWatchTransitioning = watchTransitioning && !isFullscreen,
+                                coveringPlayer = watchTransitioning && cover != null && !isFullscreen,
+                                isWatchTransitioning = watchTransitioning && cover == null && !isFullscreen,
+                                showNativeDiscoverHome = showNativeDiscoverHome && activeScreen == AppScreen.WATCH,
                                 showStartupSkeleton = !initialHomeReady && showHomeShell && activeScreen == AppScreen.WATCH,
                                 isLandscape = false,
                                 initialHomeReady = initialHomeReady,
@@ -700,6 +880,11 @@ private fun SubJumpAppRoot(
                                 translations = translations,
                                 activeCueIndex = playback.activeCueIndex,
                                 loopCueIndex = if (playback.loopCue) playback.loopCueIndex else -1,
+                                loopCueEndIndex = if (playback.loopCue) playback.effectiveLoopEndIndex else -1,
+                                shadowingState = shadowing,
+                                paused = playback.paused,
+                                inspecting = inspecting != null,
+                                rate = playback.playbackRate,
                                 wordProgressFlow = viewModel.wordProgress,
                                 currentTimeFlow = viewModel.playbackTimeSec,
                                 phraseMatcher = phraseMatcher,
@@ -720,6 +905,17 @@ private fun SubJumpAppRoot(
                                 onToggleMaskTranslations = viewModel::toggleMaskSidebarTranslation,
                                 onSeekToCue = viewModel::seekToCue,
                                 onToggleLoopCueAt = viewModel::toggleLoopCueAt,
+                                onSetLoopRangeEndAt = viewModel::setLoopRangeEndAt,
+                                onExtendLoopRangeBy = viewModel::extendLoopRangeBy,
+                                onClearLoopRange = viewModel::clearLoopRange,
+                                onToggleShadowing = { viewModel.toggleShadowingPanel() },
+                                onStartShadowingRecording = viewModel::startShadowingRecording,
+                                onStopShadowingRecording = viewModel::stopShadowingRecording,
+                                onPlayShadowingOriginal = viewModel::playShadowingOriginal,
+                                onPlayShadowingRecording = viewModel::playShadowingRecording,
+                                onPlayShadowingCompare = viewModel::playShadowingCompare,
+                                onStopShadowing = viewModel::stopShadowing,
+                                onShadowingPermissionDenied = { viewModel.showToast("需要麦克风权限才能使用跟读录音对比") },
                                 onWordTapped = viewModel::inspectSelection,
                                 onExtractSentence = viewModel::extractSentenceExpressions,
                                 onUpdateSettings = viewModel::updateSettings,
@@ -729,10 +925,10 @@ private fun SubJumpAppRoot(
                     }
                 }
 
-                if (playback.isWatchPage && !isFullscreen) {
+                if (showPlayer && !isFullscreen) {
                     ControlDock(
                         playback = playback,
-                        playbackTimeFlow = viewModel.playbackTimeSec,
+                        playbackTimeFlow = viewModel.playbackTimeSec, cues = cues,
                         speedPresets = settings.speedPresets,
                         dueCount = dueCount,
                         isLandscape = false,
@@ -744,6 +940,8 @@ private fun SubJumpAppRoot(
                         onSeekToSeconds = viewModel::seekToSeconds,
                         onPrevCue = viewModel::prevCue,
                         onReplayCue = viewModel::replayCue,
+                        onSlowReplay = viewModel::holdSlowReplay,
+                        onToggleVideoOverlay = viewModel::toggleVideoOverlay,
                         onTogglePlay = viewModel::togglePlay,
                         onNextCue = viewModel::nextCue,
                         onToggleLoop = viewModel::toggleLoopCue,
@@ -784,6 +982,38 @@ private fun SubJumpAppRoot(
             viewModel = viewModel,
             subtitleOnLeft = subtitleOnLeft,
         )
+
+        cover?.let { (image, from) ->
+            val progress = remember(image) { androidx.compose.animation.core.Animatable(0f) }
+            val opacity = remember(image) { androidx.compose.animation.core.Animatable(1f) }
+            LaunchedEffect(image) { progress.animateTo(1f, tween(290)) }
+            LaunchedEffect(image, watchTransitioning, isFullscreen, activeScreen) {
+                if (!watchTransitioning || isFullscreen || activeScreen != AppScreen.WATCH) {
+                    opacity.animateTo(0f, tween(165))
+                    cover = null
+                }
+            }
+            val target = if (isLandscape) {
+                val width = config.screenWidthDp * density.density * landscapeRatio
+                val left = if (settings.subtitlePanelOnLeft) config.screenWidthDp * density.density - width else 0f
+                androidx.compose.ui.geometry.Rect(left, 0f, left + width, destination.height)
+            } else androidx.compose.ui.geometry.Rect(0f, 0f, destination.width, config.screenHeightDp * density.density * portraitRatio)
+            val frame = image.asImageBitmap()
+            var layoutCoordinatesOrigin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+            androidx.compose.foundation.Canvas(Modifier.fillMaxSize().onGloballyPositioned { layoutCoordinatesOrigin = it.boundsInRoot().topLeft }) {
+                val t = progress.value
+                val end = if (showPlayer && destination.width > 0) destination else target
+                val h = minOf(end.height, end.width * 9f / 16f)
+                val top = end.top + (end.height - h) * settings.videoVerticalBias
+                val origin = layoutCoordinatesOrigin
+                val rect = androidx.compose.ui.geometry.lerp(from, end.copy(top = top, bottom = top + h), t)
+                drawImage(frame, srcOffset = androidx.compose.ui.unit.IntOffset(0, (frame.height - frame.width * 9 / 16).coerceAtLeast(0) / 2),
+                    srcSize = androidx.compose.ui.unit.IntSize(frame.width, minOf(frame.height, frame.width * 9 / 16)),
+                    dstOffset = androidx.compose.ui.unit.IntOffset((rect.left - origin.x).toInt(), (rect.top - origin.y).toInt()),
+                    dstSize = androidx.compose.ui.unit.IntSize(rect.width.toInt().coerceAtLeast(1), rect.height.toInt().coerceAtLeast(1)),
+                    alpha = opacity.value)
+            }
+        }
 
         ToastOverlayHost(
             toastMessageFlow = viewModel.toastMessage,
@@ -835,8 +1065,9 @@ private fun ReviewOverlayHost(
             onJumpToVideo = viewModel::jumpToVocabSource,
             onAddManual = viewModel::addManualVocab,
             onExportJson = viewModel::exportVocabJson,
+            onExportAnkiTsv = viewModel::exportVocabAnkiTsv,
             onImportJson = viewModel::importVocabJson,
-            onCopiedJson = { viewModel.showToast("已复制全部词库 JSON（含记忆曲线进度）") },
+            onStatusMessage = viewModel::showToast,
         )
     }
 }
@@ -895,7 +1126,12 @@ private fun InspectorOverlayHost(
     subtitleOnLeft: Boolean,
 ) {
     val inspector by viewModel.inspector.collectAsState()
-    val currentInspector = inspector ?: return
+    var closing by remember { mutableStateOf<InspectorState?>(null) }
+    LaunchedEffect(inspector) {
+        if (inspector != null) closing = inspector
+        else { kotlinx.coroutines.delay(180); closing = null }
+    }
+    val currentInspector = inspector ?: closing ?: return
     val translations by viewModel.translations.collectAsState()
     val playback by viewModel.playback.collectAsState()
     val settings by viewModel.settings.collectAsState()
@@ -908,7 +1144,7 @@ private fun InspectorOverlayHost(
     val isInspectorCueLooping = inspectorCue != null && playback.loopCue && playback.loopCueIndex == inspectorCue.index
 
     InspectorDialog(
-        state = currentInspector,
+        state = currentInspector, origin = viewModel.touchOrigin, showing = inspector != null,
         cueTranslation = inspectorCueZh,
         isCueLooping = isInspectorCueLooping,
         anchorLeft = subtitleOnLeft,
@@ -988,9 +1224,12 @@ private fun ToastOverlayHost(
 }
 
 private data class WebStageState(
+    val isWatchPage: Boolean,
     val modifier: Modifier,
     val layoutNonce: Float,
     val isWatchTransitioning: Boolean,
+    val coveringPlayer: Boolean,
+    val showNativeDiscoverHome: Boolean,
     val showStartupSkeleton: Boolean,
     val isLandscape: Boolean,
     val initialHomeReady: Boolean,

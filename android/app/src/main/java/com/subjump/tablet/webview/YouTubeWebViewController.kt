@@ -25,8 +25,54 @@ internal object GeckoRuntimeSingleton {
     @Volatile
     private var instance: GeckoRuntime? = null
 
-    fun prewarm(context: Context) {
-        get(context)
+    private val prewarmLock = Any()
+    private var prewarmedSession: GeckoSession? = null
+    private var prewarmedExtension: WebExtension? = null
+
+    fun createSessionSettings(): GeckoSessionSettings =
+        GeckoSessionSettings.Builder()
+            .usePrivateMode(false)
+            .useTrackingProtection(false)
+            .suspendMediaWhenInactive(true)
+            .userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_DESKTOP)
+            // Use native dp viewport width so resizing between 62% split Watch and 100% Home
+            // immediately reflows YouTube's grid to full width with zero stale zoom gap.
+            .viewportMode(GeckoSessionSettings.VIEWPORT_MODE_MOBILE)
+            .build()
+
+    /**
+     * Runs at T=0ms in Application.onCreate() the instant the user taps the app icon:
+     * creates GeckoRuntime, installs the built-in bridge extension, opens a GeckoSession,
+     * and immediately starts fetching YouTube Home BEFORE MainActivity even inflates.
+     */
+    fun prewarmAndLoadHome(context: Context) {
+        val rt = get(context)
+        synchronized(prewarmLock) {
+            if (prewarmedSession != null) return
+            val s = GeckoSession(createSessionSettings())
+            s.open(rt)
+            s.loadUri("https://www.youtube.com/")
+            prewarmedSession = s
+        }
+        rt.webExtensionController
+            .ensureBuiltIn(
+                YouTubeWebViewController.EXTENSION_LOCATION,
+                YouTubeWebViewController.EXTENSION_ID,
+            )
+            .accept(
+                { ext ->
+                    synchronized(prewarmLock) { prewarmedExtension = ext }
+                },
+                { err ->
+                    Log.e("SubJumpGecko", "Failed to prewarm built-in extension", err)
+                },
+            )
+    }
+
+    fun consumePrewarmedSession(): Pair<GeckoSession?, WebExtension?> = synchronized(prewarmLock) {
+        val s = prewarmedSession
+        prewarmedSession = null
+        s to prewarmedExtension
     }
 
     fun get(context: Context): GeckoRuntime {
@@ -71,17 +117,9 @@ class YouTubeWebViewController(
     private val onCanGoBackChanged: (Boolean) -> Unit = {},
 ) {
     private val runtime: GeckoRuntime = GeckoRuntimeSingleton.get(context)
-    private val session: GeckoSession = GeckoSession(
-        GeckoSessionSettings.Builder()
-            .usePrivateMode(false)
-            .useTrackingProtection(false)
-            .suspendMediaWhenInactive(true)
-            .userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_DESKTOP)
-            // Use native dp viewport width so resizing between 62% split Watch and 100% Home
-            // immediately reflows YouTube's grid to full width with zero stale zoom gap.
-            .viewportMode(GeckoSessionSettings.VIEWPORT_MODE_MOBILE)
-            .build()
-    )
+    private val adoptedPrewarm: Pair<GeckoSession?, WebExtension?> = GeckoRuntimeSingleton.consumePrewarmedSession()
+    private val wasPrewarmed: Boolean = adoptedPrewarm.first != null
+    private val session: GeckoSession = adoptedPrewarm.first ?: GeckoSession(GeckoRuntimeSingleton.createSessionSettings())
 
     val geckoView: GeckoView = GeckoView(context).apply {
         setBackgroundColor(initialCanvas)
@@ -160,13 +198,17 @@ class YouTubeWebViewController(
             }
         }
 
-        session.open(runtime)
+        if (!wasPrewarmed) {
+            session.open(runtime)
+        }
         geckoView.setSession(session)
-        installBuiltInBridgeExtension()
-        session.loadUri(YOUTUBE_HOME_URL)
+        installBuiltInBridgeExtension(adoptedPrewarm.second)
+        if (!wasPrewarmed) {
+            session.loadUri(YOUTUBE_HOME_URL)
+        }
     }
 
-    private fun installBuiltInBridgeExtension() {
+    private fun installBuiltInBridgeExtension(prewarmedExt: WebExtension?) {
         val portDelegate = object : WebExtension.PortDelegate {
             override fun onPortMessage(message: Any, port: WebExtension.Port) {
                 // GeckoView delivers structured JSONObject directly — avoid toString() + re-parse on 30Hz ticks
@@ -176,7 +218,7 @@ class YouTubeWebViewController(
                     else -> runCatching { JSONObject(message.toString()) }.getOrNull()
                 }
                 if (json != null) {
-                    onBridgeMessage(json)
+                    if (synchronized(portLock) { activePort === port }) onBridgeMessage(json)
                 }
             }
 
@@ -203,6 +245,11 @@ class YouTubeWebViewController(
                 }
                 sendCommand(JSONObject().put("action", "syncState"))
             }
+        }
+
+        if (prewarmedExt != null) {
+            session.webExtensionController.setMessageDelegate(prewarmedExt, messageDelegate, NATIVE_APP_ID)
+            return
         }
 
         runtime.webExtensionController
@@ -266,12 +313,13 @@ class YouTubeWebViewController(
     fun setPlaybackRate(rate: Float) =
         sendCommand(JSONObject().put("action", "setPlaybackRate").put("rate", rate.toDouble()))
 
-    fun setLoopCue(enabled: Boolean, cueIndex: Int = -1) =
+    fun setLoopCue(enabled: Boolean, cueIndex: Int = -1, endCueIndex: Int = -1) =
         sendCommand(
             JSONObject()
                 .put("action", "setLoopCue")
                 .put("enabled", enabled)
                 .put("cueIndex", cueIndex)
+                .put("endCueIndex", endCueIndex)
         )
 
     fun setAutoPause(enabled: Boolean) =
@@ -377,6 +425,15 @@ class YouTubeWebViewController(
         sendCommand(JSONObject().put("action", "selectTrack").put("trackId", trackId))
 
     fun reloadSubtitles() = sendCommand(JSONObject().put("action", "reloadSubtitles"))
+
+    fun refreshHomeFeed() = sendCommand(JSONObject().put("action", "refreshHomeFeed"))
+
+    fun selectHomeChip(index: Int, generation: Int) =
+        sendCommand(JSONObject().put("action", "selectHomeChip").put("index", index).put("generation", generation))
+
+    fun loadMoreHomeFeed(known: List<String>, generation: Int) =
+        sendCommand(JSONObject().put("action", "loadMoreHomeFeed")
+            .put("known", org.json.JSONArray(known)).put("generation", generation))
 
     fun navigateHomeSpa() {
         geckoView.post {
@@ -515,8 +572,8 @@ class YouTubeWebViewController(
     companion object {
         private const val TAG = "SubJumpGecko"
         const val YOUTUBE_HOME_URL = "https://www.youtube.com/"
-        private const val EXTENSION_LOCATION = "resource://android/assets/subjump_ext/"
-        private const val EXTENSION_ID = "subjump@subjump.app"
+        const val EXTENSION_LOCATION = "resource://android/assets/subjump_ext/"
+        const val EXTENSION_ID = "subjump@subjump.app"
         private const val NATIVE_APP_ID = "subjump"
     }
 }

@@ -84,6 +84,7 @@ import com.subjump.tablet.model.ReviewQueueOrder
 import com.subjump.tablet.model.VocabCategory
 import com.subjump.tablet.model.VocabItem
 import com.subjump.tablet.model.formatTimestamp
+import com.subjump.tablet.ui.components.VocabBackupDialog
 import com.subjump.tablet.ui.components.highlightTargetInSentence
 import com.subjump.tablet.ui.theme.BouncySurface
 import com.subjump.tablet.ui.theme.CelebrationBurstOverlay
@@ -164,8 +165,9 @@ fun ReviewScreen(
     onJumpToVideo: (VocabItem) -> Unit,
     onAddManual: (term: String, category: VocabCategory, meaning: String, notes: String, example: String) -> Unit,
     onExportJson: () -> String,
+    onExportAnkiTsv: () -> String = { "" },
     onImportJson: (String) -> Unit,
-    onCopiedJson: () -> Unit,
+    onStatusMessage: (String) -> Unit,
 ) {
     var mode by remember { mutableStateOf(ReviewTabMode.FLASHCARD) }
     var selectedCategory by remember { mutableStateOf<VocabCategory?>(null) }
@@ -879,10 +881,11 @@ fun ReviewScreen(
     }
 
     if (showBackupDialog) {
-        BackupVocabDialog(
+        VocabBackupDialog(
             exportedJson = onExportJson(),
+            exportedAnkiTsv = onExportAnkiTsv(),
             onDismiss = { showBackupDialog = false },
-            onCopied = onCopiedJson,
+            onStatusMessage = onStatusMessage,
             onImport = { raw ->
                 onImportJson(raw)
                 showBackupDialog = false
@@ -1973,68 +1976,6 @@ private fun EditVocabDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消", color = SubJumpColors.TextSecondary) }
-        },
-    )
-}
-
-@Composable
-private fun BackupVocabDialog(
-    exportedJson: String,
-    onDismiss: () -> Unit,
-    onCopied: () -> Unit,
-    onImport: (String) -> Unit,
-) {
-    val context = LocalContext.current
-    var importText by remember { mutableStateOf("") }
-    var copied by remember { mutableStateOf(false) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = SubJumpColors.SurfaceElevated,
-        title = { Text("导入 / 导出复习本 JSON", color = SubJumpColors.TextPrimary) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "导出内容包含全部词汇与记忆曲线进度（含每日分数与已掌握状态），跨设备恢复不丢进度。",
-                    color = SubJumpColors.TextSecondary,
-                    fontSize = 12.sp,
-                )
-                OutlinedButton(
-                    onClick = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("SubJump Vocab", exportedJson))
-                        copied = true
-                        onCopied()
-                    },
-                    border = BorderStroke(1.dp, if (copied) SubJumpColors.Accent else SubJumpColors.BorderStrong),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = if (copied) "已复制全部词库 JSON ✓" else "复制当前全部词库 JSON 到剪贴板",
-                        color = SubJumpColors.TextPrimary,
-                    )
-                }
-                OutlinedTextField(
-                    value = importText,
-                    onValueChange = { importText = it },
-                    label = { Text("或粘贴 JSON 数组导入") },
-                    minLines = 4,
-                    maxLines = 6,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onImport(importText) },
-                enabled = importText.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = SubJumpColors.Accent, contentColor = SubJumpColors.AccentOn),
-            ) {
-                Text("导入", fontWeight = FontWeight.SemiBold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("关闭", color = SubJumpColors.TextSecondary) }
         },
     )
 }

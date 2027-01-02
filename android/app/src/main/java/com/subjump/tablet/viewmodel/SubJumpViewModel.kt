@@ -4,12 +4,16 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.subjump.tablet.audio.ShadowingRecorder
 import com.subjump.tablet.audio.TtsSpeaker
+import com.subjump.tablet.data.AiExplainCacheStore
+import com.subjump.tablet.data.CachedHomeVideo
 import com.subjump.tablet.data.GlideSrsScheduler
+import com.subjump.tablet.data.HomeCategoryChip
+import com.subjump.tablet.data.HomeFeedCacheStore
 import com.subjump.tablet.data.RulesState
 import com.subjump.tablet.data.SettingsStore
 import com.subjump.tablet.data.Sm2Scheduler
-import com.subjump.tablet.data.SubDictData
 import com.subjump.tablet.data.SubDictEngine
 import com.subjump.tablet.data.SubDictPhraseMatcher
 import com.subjump.tablet.data.TranslationCacheStore
@@ -18,12 +22,12 @@ import com.subjump.tablet.data.YouTubeRulesManager
 import com.subjump.tablet.model.AiExplainMode
 import com.subjump.tablet.model.AppColorTheme
 import com.subjump.tablet.model.AppSettings
-import com.subjump.tablet.model.ExtractedExpression
 import com.subjump.tablet.model.LastWatchedVideo
 import com.subjump.tablet.model.PlaybackState
 import com.subjump.tablet.model.ReviewAutoPlayMode
 import com.subjump.tablet.model.ReviewQueueOrder
 import com.subjump.tablet.model.ReviewRating
+import com.subjump.tablet.model.ShadowingState
 import com.subjump.tablet.model.SubtitleCue
 import com.subjump.tablet.model.SubtitleLoadStatus
 import com.subjump.tablet.model.SubtitleTrack
@@ -34,7 +38,6 @@ import com.subjump.tablet.model.WordProgressState
 import com.subjump.tablet.network.AiApiClient
 import com.subjump.tablet.ui.theme.paletteForTheme
 import com.subjump.tablet.webview.YouTubeWebViewController
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -99,16 +102,20 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
     val settingsStore = SettingsStore(application)
     val vocabRepository = VocabRepository(application)
     val translationCacheStore = TranslationCacheStore(application)
+    val aiExplainCacheStore = AiExplainCacheStore(application)
     val subDict = SubDictEngine(application)
     val rulesManager = YouTubeRulesManager(application)
+    val homeFeedCacheStore = HomeFeedCacheStore(application)
     val apiClient = AiApiClient()
     val ttsSpeaker = TtsSpeaker(application)
+    private val shadowingRecorder = ShadowingRecorder(application)
 
     private var webController: YouTubeWebViewController? = null
 
     val settings: StateFlow<AppSettings> = settingsStore.settings
     val rulesState: StateFlow<RulesState> = rulesManager.state
     val lastWatched: StateFlow<LastWatchedVideo?> = settingsStore.lastWatched
+    val watchHistory: StateFlow<List<LastWatchedVideo>> = settingsStore.watchHistory
     val vocabItems: StateFlow<List<VocabItem>> = vocabRepository.items
 
     private val _dueClockTick = MutableStateFlow(System.currentTimeMillis())
@@ -145,11 +152,10 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
     private val _pageLoadProgress = MutableStateFlow(100)
     val pageLoadProgress: StateFlow<Int> = _pageLoadProgress.asStateFlow()
 
-    /** Holds the monochrome startup skeleton until YouTube Home is dark-styled & clutter-swept. */
     private val _initialHomeReady = MutableStateFlow(false)
     val initialHomeReady: StateFlow<Boolean> = _initialHomeReady.asStateFlow()
 
-    /** Brief placeholder veil when entering /watch so raw desktop watch clutter never flashes. */
+    private var openingVideoId: String? = null
     private val _watchTransitioning = MutableStateFlow(false)
     val watchTransitioning: StateFlow<Boolean> = _watchTransitioning.asStateFlow()
 
@@ -162,11 +168,9 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
     )
     val playback: StateFlow<PlaybackState> = _playback.asStateFlow()
 
-    /** Isolated playback clock flow so time ticks never recompose SubJumpAppRoot, SubtitlePanel, or ControlDock buttons. */
     private val _playbackTimeSec = MutableStateFlow(0.0)
     val playbackTimeSec: StateFlow<Double> = _playbackTimeSec.asStateFlow()
 
-    /** Isolated high-frequency word highlight flow so word ticks only recompose the single active CueCard. */
     private val _wordProgress = MutableStateFlow(WordProgressState())
     val wordProgress: StateFlow<WordProgressState> = _wordProgress.asStateFlow()
 
@@ -185,23 +189,13 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
     private val _cues = MutableStateFlow<List<SubtitleCue>>(emptyList())
     val cues: StateFlow<List<SubtitleCue>> = _cues.asStateFlow()
 
-    private val _translations = MutableStateFlow<Map<Int, String>>(emptyMap())
-    val translations: StateFlow<Map<Int, String>> = _translations.asStateFlow()
-
     private val _subtitleStatus = MutableStateFlow(SubtitleLoadStatus.IDLE)
     val subtitleStatus: StateFlow<SubtitleLoadStatus> = _subtitleStatus.asStateFlow()
 
     private val _subtitleMessage = MutableStateFlow("")
     val subtitleMessage: StateFlow<String> = _subtitleMessage.asStateFlow()
 
-    private val _translateError = MutableStateFlow<String?>(null)
-    val translateError: StateFlow<String?> = _translateError.asStateFlow()
-
-    private val _isTranslating = MutableStateFlow(false)
-    val isTranslating: StateFlow<Boolean> = _isTranslating.asStateFlow()
-
-    private val _inspector = MutableStateFlow<InspectorState?>(null)
-    val inspector: StateFlow<InspectorState?> = _inspector.asStateFlow()
+    var touchOrigin = androidx.compose.ui.geometry.Offset.Zero
 
     private val _apiTestState = MutableStateFlow(ApiTestState())
     val apiTestState: StateFlow<ApiTestState> = _apiTestState.asStateFlow()
@@ -212,45 +206,97 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
-    // Bounded in-memory LRU mirrored to SQLite TranslationCacheStore for instant repeat video loads
-    private val translationCache = object : LinkedHashMap<String, MutableMap<Int, String>>(24, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MutableMap<Int, String>>?): Boolean {
-            return size > 20
-        }
-    }
-    // Bounded in-memory LRU for AI explain / word-in-context results (Glide-style prompt cache)
-    private val aiExplainCache = object : LinkedHashMap<String, String>(48, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 48
-    }
-    private val inspectorBackStack = ArrayDeque<InspectorState>()
-    private var inspectorJob: Job? = null
-    private var lookupAiJob: Job? = null
-    private var translationJob: Job? = null
+    private val homeFeedCoordinator = HomeFeedCoordinator(
+        scope = viewModelScope,
+        cacheStore = homeFeedCacheStore,
+        getWebController = { webController },
+        isOnWatchPage = { _playback.value.isWatchPage },
+        showToast = ::showToast,
+    )
+
+    private val translationCoordinator = TranslationCoordinator(
+        scope = viewModelScope,
+        cacheStore = translationCacheStore,
+        apiClient = apiClient,
+        getSettings = { settings.value },
+        getPlayback = { _playback.value },
+        getActiveTrackId = { _activeTrackId.value },
+        getTrackLanguage = { _trackLanguage.value },
+        getCues = { _cues.value },
+        getWebController = { webController },
+        onEnsureShowTranslations = {
+            if (!_playback.value.showTranslations) {
+                _playback.update { it.copy(showTranslations = true) }
+                pushOverlayConfig()
+            }
+        },
+        showToast = ::showToast,
+    )
+
+    private val inspectorCoordinator = InspectorCoordinator(
+        scope = viewModelScope,
+        subDict = subDict,
+        apiClient = apiClient,
+        aiExplainCacheStore = aiExplainCacheStore,
+        vocabRepository = vocabRepository,
+        getSettings = { settings.value },
+        getPlayback = { _playback.value },
+        getPlaybackTimeSec = { _playbackTimeSec.value },
+        getActiveScreen = { _activeScreen.value },
+        getCues = { _cues.value },
+        getTranslations = { translationCoordinator.translations.value },
+        getWebController = { webController },
+        refreshDueClock = ::refreshDueClock,
+        showToast = ::showToast,
+    )
+
+    private val shadowingCoordinator = ShadowingCoordinator(
+        scope = viewModelScope,
+        recorder = shadowingRecorder,
+        getPlayback = { _playback.value },
+        getCues = { _cues.value },
+        getPlaybackTimeSec = { _playbackTimeSec.value },
+        getWebController = { webController },
+        seekToCue = ::seekToCue,
+        showToast = ::showToast,
+    )
+
+    // Delegated public flows & state
+    val displayedHomeVideos: StateFlow<List<CachedHomeVideo>> = homeFeedCoordinator.displayedHomeVideos
+    val homeCategoryChips: StateFlow<List<HomeCategoryChip>> = homeFeedCoordinator.homeCategoryChips
+    val pendingFreshHomeVideos: StateFlow<List<CachedHomeVideo>> = homeFeedCoordinator.pendingFreshHomeVideos
+    val homeFeedRefreshing: StateFlow<Boolean> = homeFeedCoordinator.homeFeedRefreshing
+    val feedFooter: StateFlow<FeedFooter> = homeFeedCoordinator.feedFooter
+    val gridPositions: MutableMap<String, Pair<Int, Int>> get() = homeFeedCoordinator.gridPositions
+    var localQueueVisible: Boolean
+        get() = homeFeedCoordinator.localQueueVisible
+        set(value) { homeFeedCoordinator.localQueueVisible = value }
+
+    val translations: StateFlow<Map<Int, String>> = translationCoordinator.translations
+    val translateError: StateFlow<String?> = translationCoordinator.translateError
+    val isTranslating: StateFlow<Boolean> = translationCoordinator.isTranslating
+    val inspector: StateFlow<InspectorState?> = inspectorCoordinator.inspector
+    val shadowing: StateFlow<ShadowingState> = shadowingCoordinator.state
+
+    private var subtitleLoadJob: Job? = null
+    private var beforeSlowReplay: PlaybackState? = null
     private var toastJob: Job? = null
     private var watchTransitionJob: Job? = null
-    private var pausedByInspector = false
+    private var landscapeWindow = true
 
     init {
-        viewModelScope.launch {
-            vocabRepository.refresh()
-        }
-        // Only loads lightweight ~4k phrase index from SQLite (~15ms, <1MB RAM) — zero cold-start GC stall
-        viewModelScope.launch {
-            _phraseMatcher.value = subDict.preloadPhraseMatcher()
-        }
-        // Background 6h-throttled check for YouTube DOM/caption hot-update rules (zero startup delay)
+        viewModelScope.launch { vocabRepository.refresh() }
+        viewModelScope.launch { _phraseMatcher.value = subDict.preloadPhraseMatcher() }
         viewModelScope.launch {
             delay(2_500L)
             if (rulesManager.checkForUpdates(force = false)) {
                 webController?.setRules(rulesManager.currentRulesJson())
             }
         }
-        // Safety deadline so cold-start skeleton NEVER stalls even on slow/offline networks
         viewModelScope.launch {
             delay(2_400L)
             _initialHomeReady.value = true
         }
-        // Periodic 60s heartbeat so due review badges (e.g. 10-min "Again" cards) refresh automatically
         viewModelScope.launch {
             while (isActive) {
                 delay(60_000L)
@@ -266,8 +312,6 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
     fun updateCanGoBack(value: Boolean) {
         _canGoBack.value = value
     }
-
-    private var landscapeWindow = true
 
     fun updateWindowOrientation(isLandscape: Boolean) {
         if (landscapeWindow == isLandscape) return
@@ -304,7 +348,8 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
     fun navigateTo(screen: AppScreen) {
         refreshDueClock()
         if (screen != AppScreen.WATCH) {
-            pausedByInspector = false
+            inspectorCoordinator.clearPausedFlag()
+            shadowingCoordinator.stopAll()
             persistCurrentWatchProgress(force = true)
             if (!_playback.value.paused && _playback.value.isWatchPage) {
                 webController?.pause()
@@ -313,41 +358,9 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
         _activeScreen.value = screen
     }
 
-    fun dismissInspector(allowAutoResume: Boolean = true) {
-        val shouldResume = allowAutoResume &&
-            pausedByInspector &&
-            settings.value.autoResumeAfterLookup &&
-            _activeScreen.value == AppScreen.WATCH &&
-            _playback.value.isWatchPage
-        pausedByInspector = false
-        inspectorJob?.cancel()
-        lookupAiJob?.cancel()
-        inspectorBackStack.clear()
-        _inspector.value = null
-        if (shouldResume) {
-            webController?.play()
-        }
-    }
+    fun dismissInspector(allowAutoResume: Boolean = true) = inspectorCoordinator.dismiss(allowAutoResume)
+    fun popInspectorBack(): Boolean = inspectorCoordinator.popBack()
 
-    fun popInspectorBack(): Boolean {
-        val prev = inspectorBackStack.removeLastOrNull() ?: return false
-        inspectorJob?.cancel()
-        lookupAiJob?.cancel()
-        val existingLower = vocabItems.value.map { it.term.lowercase() }.toSet()
-        _inspector.value = when (prev) {
-            is InspectorState.WordLookup -> prev.copy(
-                savedTerms = existingLower,
-                canGoBack = inspectorBackStack.isNotEmpty(),
-            )
-            is InspectorState.SentenceExplain -> prev.copy(savedTerms = existingLower)
-        }
-        return true
-    }
-
-    /**
-     * Direct structured JSONObject handler: avoids double JSON serialization and coroutine/dispatcher
-     * hops on 30Hz `wordProgress` & `playback` ticks. Heavy `subtitlesLoaded` still parses on Dispatchers.Default.
-     */
     fun handleBridgeMessage(json: JSONObject) {
         when (json.optString("type")) {
             "timeTick" -> {
@@ -358,37 +371,59 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
             "playback" -> handlePlaybackTick(json)
             "bridgeReady" -> pushSettingsToBridge(settings.value)
             "homeReady" -> _initialHomeReady.value = true
+            "homeFeedSnapshot" -> homeFeedCoordinator.handleHomeFeedSnapshot(json)
+            "homeFeedError" -> homeFeedCoordinator.handleHomeFeedError(json.optInt("generation"))
             "watchEntering" -> triggerWatchTransitionVeil()
-            "watchReady" -> clearWatchTransitionVeil()
+            "watchReady" -> {
+                val id = json.optString("videoId")
+                if (id.isNotEmpty() && id == _playback.value.videoId &&
+                    (openingVideoId == null || openingVideoId == id)) clearWatchTransitionVeil()
+            }
             "pageState" -> handlePageState(json)
             "subtitleStatus" -> handleSubtitleStatus(json)
             "subtitlesLoaded" -> {
-                viewModelScope.launch {
-                    handleSubtitlesLoaded(json)
-                }
+                subtitleLoadJob?.cancel()
+                subtitleLoadJob = viewModelScope.launch { handleSubtitlesLoaded(json) }
             }
             "wordTapped" -> handleOverlayWordTapped(json)
             "pullRefresh" -> reloadWebPage()
             "fallbackLoadHome" -> webController?.loadHomeHard()
             "fallbackLoadUrl" -> {
                 val url = json.optString("url")
-                if (url.startsWith("https://")) {
-                    webController?.loadUrl(url)
-                }
+                if (url.startsWith("https://")) webController?.loadUrl(url)
             }
         }
+    }
+
+    // ---- Native Home Feed Delegations ----
+
+    fun applyPendingFreshHome() = homeFeedCoordinator.applyPendingFreshHome()
+    fun refreshNativeHomeFeed() = homeFeedCoordinator.refreshNativeHomeFeed()
+    fun selectHomeCategoryChip(index: Int) = homeFeedCoordinator.selectHomeCategoryChip(index)
+    fun loadMoreNativeHomeFeed() = homeFeedCoordinator.loadMoreNativeHomeFeed()
+
+    fun openCachedHomeVideo(video: CachedHomeVideo) {
+        _initialHomeReady.value = true
+        openingVideoId = video.videoId
+        _subtitleStatus.value = SubtitleLoadStatus.LOADING
+        _subtitleMessage.value = "正在加载字幕…"
+        triggerWatchTransitionVeil()
+        webController?.navigateToVideoSpa(video.videoId)
     }
 
     private fun triggerWatchTransitionVeil() {
         watchTransitionJob?.cancel()
         _watchTransitioning.value = true
         watchTransitionJob = viewModelScope.launch {
-            delay(550L)
+            delay(10_000L)
+            openingVideoId = null
             _watchTransitioning.value = false
+            if (!_playback.value.isWatchPage) showToast("视频未打开，请重试")
         }
     }
 
     private fun clearWatchTransitionVeil() {
+        openingVideoId = null
         watchTransitionJob?.cancel()
         watchTransitionJob = viewModelScope.launch {
             delay(60L)
@@ -421,18 +456,22 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
         val title = json.optString("title", "")
         val videoChanged = videoId != prev.videoId
 
-        // Persist progress of the video we just left before resetting clock
         if (prev.isWatchPage && (!isWatch || videoChanged)) {
             persistCurrentWatchProgress(force = true)
-            pausedByInspector = false
+            inspectorCoordinator.clearPausedFlag()
+            shadowingCoordinator.resetForVideoChange()
         }
 
         _currentWebPath.value = path
+        if (path.substringBefore('?').trimEnd('/').isNotEmpty()) {
+            homeFeedCoordinator.onLeaveDiscover()
+        }
 
         _playback.update {
             it.copy(
                 currentUrl = url,
                 isWatchPage = isWatch,
+                paused = if (videoChanged || !isWatch) true else it.paused,
                 duration = if (videoChanged || !isWatch) 0.0 else it.duration,
                 videoId = videoId,
                 videoTitle = title,
@@ -440,6 +479,7 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
                 activeCueIndex = if (videoChanged || !isWatch) -1 else it.activeCueIndex,
                 loopCue = if (videoChanged || !isWatch) false else it.loopCue,
                 loopCueIndex = if (videoChanged || !isWatch) -1 else it.loopCueIndex,
+                loopCueEndIndex = if (videoChanged || !isWatch) -1 else it.loopCueEndIndex,
             )
         }
 
@@ -450,18 +490,23 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        if (!isWatch) {
+        if (!isWatch && (openingVideoId == null || prev.isWatchPage)) {
             clearWatchTransitionVeil()
         }
         if (!isWatch || videoChanged) {
-            translationJob?.cancel()
+            beforeSlowReplay?.let {
+                beforeSlowReplay = null
+                setPlaybackRate(it.playbackRate)
+                _playback.update { now -> now.copy(autoPause = it.autoPause) }
+                webController?.setAutoPause(it.autoPause)
+            }
+            subtitleLoadJob?.cancel()
+            translationCoordinator.cancelAndReset()
             _playbackTimeSec.value = 0.0
             _wordProgress.value = WordProgressState()
             _tracks.value = emptyList()
             _activeTrackId.value = null
             _cues.value = emptyList()
-            _translations.value = emptyMap()
-            _translateError.value = null
             _subtitleStatus.value = if (isWatch) SubtitleLoadStatus.LOADING else SubtitleLoadStatus.IDLE
             _subtitleMessage.value = if (isWatch) "正在加载字幕…" else ""
         }
@@ -494,7 +539,6 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
         val activeTrack = json.optString("activeTrackId").ifBlank { null }
         val trackLang = json.optString("trackLanguage").ifBlank { "en" }
 
-        // Parse track & cue arrays off the main thread and hydrate SQLite translation cache in parallel
         val (parsedTracks, parsedCues) = withContext(Dispatchers.Default) {
             val trackArr = json.optJSONArray("tracks")
             val tList = buildList {
@@ -536,23 +580,16 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
             tList to cList
         }
 
-        // Ignore stale callback if user already navigated away from this video
-        if (videoId.isNotBlank() && _playback.value.videoId != null && _playback.value.videoId != videoId) {
-            return
+        if (videoId.isNotBlank() && _playback.value.videoId != videoId) return
+        translationCoordinator.cancelAndReset()
+        _playback.update {
+            it.copy(
+                videoTitle = title.ifBlank { it.videoTitle },
+                loopCue = false,
+                loopCueIndex = -1,
+                loopCueEndIndex = -1,
+            )
         }
-
-        val cacheKey = translationCacheKey(videoId, activeTrack, settings.value.targetLanguage, parsedCues)
-
-        // Load persistent SQLite cached translations if not yet in memory LRU
-        val cachedBucket = translationCache[cacheKey] ?: run {
-            val loadedFromDisk = translationCacheStore.load(cacheKey)
-            if (loadedFromDisk.isNotEmpty()) {
-                translationCache[cacheKey] = loadedFromDisk
-                loadedFromDisk
-            } else null
-        }
-
-        _playback.update { it.copy(videoTitle = title.ifBlank { it.videoTitle }) }
         if (videoId.isNotBlank() && title.isNotBlank()) {
             settingsStore.saveLastWatched(videoId, title, _playbackTimeSec.value, force = false)
         }
@@ -577,19 +614,17 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        val cachedMap = cachedBucket?.toMap() ?: emptyMap()
-        _translations.value = cachedMap
-        _translateError.value = null
-        webController?.pushTranslations(cachedMap, reset = true)
+        webController?.pushTranslations(emptyMap(), reset = true)
         pushOverlayConfig()
 
         if (parsedCues.isNotEmpty() && _playback.value.showTranslations) {
-            startBackgroundTranslation(videoId, activeTrack, trackLang, parsedCues)
+            translationCoordinator.start(videoId, activeTrack, trackLang, parsedCues)
         }
     }
 
     private fun handlePlaybackTick(json: JSONObject) {
         val cur = _playback.value
+        if (!cur.isWatchPage || json.optString("videoId") != cur.videoId) return
         val time = json.optDouble("currentTime", _playbackTimeSec.value)
         if (_playbackTimeSec.value != time) {
             _playbackTimeSec.value = time
@@ -601,7 +636,6 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
         val activeIdx = json.optInt("activeCueIndex", cur.activeCueIndex)
         val nextAd = json.optBoolean("isAd", false)
 
-        // Only emit structural playback updates when low-frequency fields actually change
         if (nextDuration.toInt() != cur.duration.toInt() ||
             nextPaused != cur.paused ||
             nextRate != cur.playbackRate ||
@@ -615,6 +649,9 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
                 activeCueIndex = activeIdx,
                 isAd = nextAd,
             )
+            if (activeIdx != cur.activeCueIndex) {
+                shadowingCoordinator.syncActiveRangeIfIdle()
+            }
         }
 
         if (cur.isWatchPage && !nextAd && time >= 2.0 && !cur.videoId.isNullOrBlank()) {
@@ -652,110 +689,14 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
         inspectSelection(word, VocabCategory.WORD, cue)
     }
 
-    private fun cueListFingerprint(cues: List<SubtitleCue>): String {
-        if (cues.isEmpty()) return "0"
-        var hash = 0x811c9dc5.toInt()
-        for (cue in cues) {
-            for (ch in cue.text) {
-                hash = (hash xor ch.code) * 0x01000193
-            }
-            hash = (hash xor 0x1f) * 0x01000193
-        }
-        return "${cues.size}_${hash.toUInt().toString(16)}"
-    }
-
-    private fun translationCacheKey(
-        videoId: String?,
-        trackId: String?,
-        targetLang: String,
-        cues: List<SubtitleCue> = _cues.value,
-    ): String =
-        "${videoId.orEmpty()}|${trackId.orEmpty()}|$targetLang|${settings.value.sentenceMergeMode.code}|${settings.value.subtitleTranslateEngine.code}|${cueListFingerprint(cues)}"
-
     fun startBackgroundTranslation(
         videoId: String? = _playback.value.videoId,
         trackId: String? = _activeTrackId.value,
         sourceLang: String = _trackLanguage.value,
         cueList: List<SubtitleCue> = _cues.value,
-    ) {
-        if (cueList.isEmpty()) return
-        val currentSettings = settings.value
-        val sourceBase = sourceLang.lowercase().substringBefore('-')
-        val targetBase = currentSettings.targetLanguage.lowercase().substringBefore('-')
-        if (sourceBase == targetBase) return
+    ) = translationCoordinator.start(videoId, trackId, sourceLang, cueList)
 
-        translationJob?.cancel()
-        val cacheKey = translationCacheKey(videoId, trackId, currentSettings.targetLanguage, cueList)
-        val cacheMap = translationCache.getOrPut(cacheKey) { mutableMapOf() }
-
-        translationJob = viewModelScope.launch {
-            // Hydrate from SQLite first if memory bucket is empty
-            if (cacheMap.isEmpty()) {
-                val disk = translationCacheStore.load(cacheKey)
-                if (disk.isNotEmpty()) {
-                    cacheMap.putAll(disk)
-                    val snapshot = cacheMap.toMap()
-                    _translations.value = snapshot
-                    webController?.pushTranslations(snapshot, reset = true)
-                }
-            }
-
-            val pivot = _playback.value.activeCueIndex.coerceAtLeast(0)
-            val orderedIndices = (pivot until cueList.size) + (0 until pivot)
-            val pending = orderedIndices.filter { !cacheMap.containsKey(it) }
-            if (pending.isEmpty()) {
-                _isTranslating.value = false
-                return@launch
-            }
-
-            _isTranslating.value = true
-            _translateError.value = null
-            var dirtyBatches = 0
-            try {
-                val batchSize = if (currentSettings.subtitleTranslateEngine.code == "llm_api") 16 else 12
-
-                for (batch in pending.chunked(batchSize)) {
-                    if (!_playback.value.showTranslations || !isActive) break
-                    val texts = batch.map { cueList[it].text }
-                    val translated = apiClient.translateBatch(texts, sourceLang, currentSettings)
-                    val delta = HashMap<Int, String>(batch.size)
-                    batch.forEachIndexed { idx, cueIdx ->
-                        val text = translated.getOrNull(idx).orEmpty().trim()
-                        if (text.isNotEmpty()) {
-                            cacheMap[cueIdx] = text
-                            delta[cueIdx] = text
-                        }
-                    }
-                    if (delta.isNotEmpty()) {
-                        val snapshot = cacheMap.toMap()
-                        _translations.value = snapshot
-                        webController?.pushTranslations(delta, reset = false)
-                        dirtyBatches += 1
-                        if (dirtyBatches % 2 == 0) {
-                            translationCacheStore.save(cacheKey, snapshot)
-                        }
-                    }
-                    delay(180)
-                }
-                if (cacheMap.isNotEmpty()) {
-                    translationCacheStore.save(cacheKey, cacheMap.toMap())
-                }
-            } catch (e: CancellationException) {
-                if (cacheMap.isNotEmpty()) {
-                    viewModelScope.launch { translationCacheStore.save(cacheKey, cacheMap.toMap()) }
-                }
-                throw e
-            } catch (e: Exception) {
-                _translateError.value = e.message ?: "字幕翻译失败"
-            } finally {
-                if (isActive) {
-                    _isTranslating.value = false
-                }
-            }
-        }
-    }
-
-    // ---- Player Controls ----
+    // ---- Player Controls & A-B Multi-Cue Range Loop ----
 
     private fun safeSeekTimeForCue(cue: SubtitleCue): Double {
         val dur = (cue.end - cue.start).coerceAtLeast(0.0)
@@ -765,17 +706,31 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
 
     fun seekToCue(cue: SubtitleCue) {
         val targetSec = safeSeekTimeForCue(cue)
-        // Optimistically sync activeCueIndex & clock immediately so right panel never bounces back to the previous cue
         _playbackTimeSec.value = targetSec
         _playback.update { cur ->
+            val keepRange = cur.loopCue && cur.hasLoopRange &&
+                cue.index in cur.loopCueIndex..cur.effectiveLoopEndIndex
             cur.copy(
                 activeCueIndex = cue.index,
-                paused = false,
-                loopCueIndex = if (cur.loopCue) cue.index else cur.loopCueIndex,
+                loopCueIndex = when {
+                    !cur.loopCue -> cur.loopCueIndex
+                    keepRange -> cur.loopCueIndex
+                    else -> cue.index
+                },
+                loopCueEndIndex = when {
+                    !cur.loopCue -> cur.loopCueEndIndex
+                    keepRange -> cur.effectiveLoopEndIndex
+                    else -> cue.index
+                },
             )
+        }
+        val pb = _playback.value
+        if (pb.loopCue && pb.loopCueIndex >= 0) {
+            webController?.setLoopCue(true, pb.loopCueIndex, pb.effectiveLoopEndIndex)
         }
         _wordProgress.value = WordProgressState(activeCueIndex = cue.index, activeWordIndex = -1, passedWordCount = 0)
         webController?.seekToCue(cue.index, targetSec, autoPlay = true)
+        shadowingCoordinator.syncActiveRangeIfIdle()
     }
 
     fun seekToSeconds(targetSec: Double) {
@@ -790,6 +745,45 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
     fun nextCue() = webController?.nextCue()
     fun replayCue() = webController?.replayCue()
 
+    fun holdSlowReplay(holding: Boolean) {
+        if (!holding) {
+            val old = beforeSlowReplay ?: return
+            beforeSlowReplay = null
+            setPlaybackRate(old.playbackRate)
+            _playback.update {
+                it.copy(
+                    loopCue = old.loopCue,
+                    loopCueIndex = old.loopCueIndex,
+                    loopCueEndIndex = old.loopCueEndIndex,
+                    autoPause = old.autoPause,
+                )
+            }
+            webController?.setLoopCue(old.loopCue, old.loopCueIndex, old.loopCueEndIndex)
+            webController?.setAutoPause(old.autoPause)
+            if (old.paused) webController?.pause()
+            return
+        }
+        val old = _playback.value
+        if (beforeSlowReplay != null || !old.isWatchPage || old.isAd) return
+        val cue = _cues.value.getOrNull(old.activeCueIndex) ?: run {
+            showToast("请在有字幕的句子上按住重播")
+            return
+        }
+        beforeSlowReplay = old
+        _playback.update {
+            it.copy(
+                loopCue = true,
+                loopCueIndex = cue.index,
+                loopCueEndIndex = cue.index,
+                autoPause = false,
+            )
+        }
+        webController?.setAutoPause(false)
+        webController?.setLoopCue(true, cue.index, cue.index)
+        setPlaybackRate(minOf(0.75f, old.playbackRate * 0.75f).coerceAtLeast(0.25f))
+        seekToCue(cue)
+    }
+
     fun setPlaybackRate(rate: Float) {
         _playback.update { it.copy(playbackRate = rate) }
         webController?.setPlaybackRate(rate)
@@ -797,35 +791,80 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
 
     fun toggleLoopCue() {
         val next = !_playback.value.loopCue
-        val targetIdx = if (next) _playback.value.activeCueIndex else -1
+        val targetIdx = if (next) _playback.value.activeCueIndex.coerceAtLeast(0) else -1
+        if (next && _cues.value.isEmpty()) {
+            showToast("当前视频暂无字幕可循环")
+            return
+        }
+        val clamped = if (next) targetIdx.coerceIn(0, _cues.value.lastIndex) else -1
         _playback.update {
             it.copy(
                 loopCue = next,
-                loopCueIndex = targetIdx,
+                loopCueIndex = clamped,
+                loopCueEndIndex = clamped,
                 autoPause = if (next) false else it.autoPause,
             )
         }
-        webController?.setLoopCue(next, targetIdx)
+        webController?.setLoopCue(next, clamped, clamped)
         if (next) webController?.setAutoPause(false)
+        shadowingCoordinator.syncActiveRangeIfIdle()
+    }
+
+    fun setLoopRange(startCueIndex: Int, endCueIndex: Int, seekToStart: Boolean = true) {
+        val cueList = _cues.value
+        if (cueList.isEmpty()) return
+        val range = normalizeLoopRange(startCueIndex, endCueIndex, cueList.size) ?: return
+        val (s, e) = range
+        _playback.update {
+            it.copy(
+                loopCue = true,
+                loopCueIndex = s,
+                loopCueEndIndex = e,
+                autoPause = false,
+            )
+        }
+        webController?.setAutoPause(false)
+        webController?.setLoopCue(true, s, e)
+        if (seekToStart) {
+            seekToCue(cueList[s])
+        }
+        shadowingCoordinator.syncActiveRangeIfIdle()
+        val count = e - s + 1
+        showToast(if (count == 1) "单句循环：第 ${s + 1} 句" else "A-B 区间循环：第 ${s + 1}–${e + 1} 句（共 $count 句）")
+    }
+
+    fun extendLoopRangeBy(deltaEnd: Int) {
+        val cur = _playback.value
+        val cueList = _cues.value
+        if (!cur.loopCue || cur.loopCueIndex < 0 || cueList.isEmpty()) return
+        val nextEnd = (cur.effectiveLoopEndIndex + deltaEnd).coerceIn(cur.loopCueIndex, cueList.lastIndex)
+        if (nextEnd == cur.effectiveLoopEndIndex) return
+        setLoopRange(cur.loopCueIndex, nextEnd, seekToStart = false)
+    }
+
+    fun clearLoopRange() {
+        _playback.update { it.copy(loopCue = false, loopCueIndex = -1, loopCueEndIndex = -1) }
+        webController?.setLoopCue(false, -1, -1)
+        shadowingCoordinator.syncActiveRangeIfIdle()
     }
 
     fun toggleLoopCueAt(cue: SubtitleCue) {
-        val sameCue = _playback.value.loopCue && _playback.value.loopCueIndex == cue.index
-        val next = !sameCue
-        val targetIdx = if (next) cue.index else -1
-        _playback.update {
-            it.copy(
-                loopCue = next,
-                loopCueIndex = targetIdx,
-                autoPause = if (next) false else it.autoPause,
-            )
+        val cur = _playback.value
+        val sameSingle = cur.loopCue && cur.loopCueIndex == cue.index && cur.effectiveLoopEndIndex == cue.index
+        if (sameSingle) {
+            clearLoopRange()
+            return
         }
-        webController?.setLoopCue(next, targetIdx)
-        if (next) {
-            webController?.setAutoPause(false)
-            seekToCue(cue)
-            showToast("单句循环：${cue.text.take(26)}")
+        setLoopRange(cue.index, cue.index, seekToStart = true)
+    }
+
+    fun setLoopRangeEndAt(cue: SubtitleCue) {
+        val cur = _playback.value
+        if (!cur.loopCue || cur.loopCueIndex < 0) {
+            setLoopRange(cue.index, cue.index, seekToStart = true)
+            return
         }
+        setLoopRange(cur.loopCueIndex, cue.index, seekToStart = true)
     }
 
     fun toggleAutoPause() {
@@ -835,10 +874,11 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
                 autoPause = next,
                 loopCue = if (next) false else it.loopCue,
                 loopCueIndex = if (next) -1 else it.loopCueIndex,
+                loopCueEndIndex = if (next) -1 else it.loopCueEndIndex,
             )
         }
         webController?.setAutoPause(next)
-        if (next) webController?.setLoopCue(false, -1)
+        if (next) webController?.setLoopCue(false, -1, -1)
     }
 
     fun toggleStudyMode() {
@@ -858,30 +898,35 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
         _playback.update { it.copy(showTranslations = next) }
         pushOverlayConfig()
         if (next) {
-            webController?.pushTranslations(_translations.value, reset = true)
-            startBackgroundTranslation()
+            webController?.pushTranslations(translations.value, reset = true)
+            translationCoordinator.start()
         } else {
-            translationJob?.cancel()
-            _isTranslating.value = false
+            translationCoordinator.cancelActiveJob()
         }
     }
 
-    fun selectTrack(trackId: String) {
-        webController?.selectTrack(trackId)
-    }
+    fun selectTrack(trackId: String) = webController?.selectTrack(trackId)
+    fun reloadSubtitles() = webController?.reloadSubtitles()
 
-    fun reloadSubtitles() {
-        webController?.reloadSubtitles()
-    }
+    // ---- Shadowing Controls ----
+
+    fun toggleShadowingPanel(open: Boolean? = null) = shadowingCoordinator.togglePanel(open)
+    fun startShadowingRecording() = shadowingCoordinator.startRecording()
+    fun stopShadowingRecording() = shadowingCoordinator.stopRecording()
+    fun playShadowingRecording() = shadowingCoordinator.playRecording()
+    fun playShadowingCompare() = shadowingCoordinator.playCompareOriginalThenRecording()
+    fun playShadowingOriginal() = shadowingCoordinator.playOriginalOnly()
+    fun stopShadowing() = shadowingCoordinator.stopAll()
 
     // ---- Native Home App Shell Navigation ----
 
     fun goHome() {
+        clearWatchTransitionVeil()
+        shadowingCoordinator.resetForVideoChange()
         persistCurrentWatchProgress(force = true)
         _activeScreen.value = AppScreen.WATCH
         _currentWebPath.value = "/"
-        translationJob?.cancel()
-        _isTranslating.value = false
+        translationCoordinator.cancelActiveJob()
         webController?.navigateHomeSpa()
     }
 
@@ -890,18 +935,17 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
             goHome()
             return
         }
+        shadowingCoordinator.resetForVideoChange()
         persistCurrentWatchProgress(force = true)
         _activeScreen.value = AppScreen.WATCH
         _currentWebPath.value = path
-        translationJob?.cancel()
-        _isTranslating.value = false
+        translationCoordinator.cancelActiveJob()
         webController?.navigateToPath(path)
     }
 
     fun searchYouTube(rawQuery: String) {
         val q = rawQuery.trim()
         if (q.isEmpty()) return
-        // Direct-open any pasted YouTube watch / youtu.be / Shorts / Live link!
         if (openSharedYouTubeText(q)) return
         val encoded = Uri.encode(q)
         navigateToYouTubeSection("/results?search_query=$encoded")
@@ -937,28 +981,36 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
         val next = !_showWebHeader.value
         _showWebHeader.value = next
         webController?.setShowWebHeader(next)
-        if (next) {
-            showToast("已显示 YouTube 原生顶栏（可切换账号或通知）")
-        }
+        if (next) showToast("已显示 YouTube 原生顶栏（可切换账号或通知）")
     }
 
     fun resumeLastWatched() {
         val item = lastWatched.value ?: return
+        openHistoryVideo(item)
+    }
+
+    fun openHistoryVideo(item: LastWatchedVideo) {
         _activeScreen.value = AppScreen.WATCH
         _playback.update { it.copy(studyMode = settings.value.defaultStudyMode) }
+        openingVideoId = item.videoId
         triggerWatchTransitionVeil()
         webController?.navigateToVideoSpa(item.videoId, item.timestampSec)
+    }
+
+    fun removeFromWatchHistory(videoId: String) {
+        settingsStore.removeFromWatchHistory(videoId)
     }
 
     fun openSharedYouTubeText(rawText: String?): Boolean {
         val parsed = extractYouTubeVideoAndTime(rawText.orEmpty()) ?: return false
         val (videoId, startSec) = parsed
         _activeScreen.value = AppScreen.WATCH
-        _inspector.value = null
+        inspectorCoordinator.clearImmediate()
         _playback.update { it.copy(studyMode = settings.value.defaultStudyMode) }
+        openingVideoId = videoId
         triggerWatchTransitionVeil()
         webController?.navigateToVideoSpa(videoId, startSec)
-        showToast("正在打开分享的 YouTube 视频…")
+        showToast("正在打开 YouTube 视频…")
         return true
     }
 
@@ -982,12 +1034,16 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun goBackWebView(): Boolean {
+        if (openingVideoId != null && !_playback.value.isWatchPage) {
+            goHome()
+            return true
+        }
         val ctrl = webController ?: return false
         if (ctrl.canGoBack()) {
             if (_playback.value.isWatchPage) {
                 persistCurrentWatchProgress(force = true)
-                translationJob?.cancel()
-                _isTranslating.value = false
+                shadowingCoordinator.resetForVideoChange()
+                translationCoordinator.cancelActiveJob()
                 ctrl.pause()
             }
             ctrl.goBack()
@@ -997,21 +1053,17 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun reloadWebPage() {
-        webController?.reloadPage()
+        val onDiscoverNative = !_playback.value.isWatchPage &&
+            !_showWebHeader.value &&
+            (_currentWebPath.value.trim().trimEnd('/').isEmpty())
+        if (onDiscoverNative) {
+            homeFeedCoordinator.refreshNativeHomeFeed()
+        } else {
+            webController?.reloadPage()
+        }
     }
 
-    // ---- Word Lookup & Unified AI Breakdown (Glide-aligned) ----
-
-    private fun neighborSentence(cue: SubtitleCue?, delta: Int): String? {
-        if (cue == null) return null
-        return _cues.value.getOrNull(cue.index + delta)?.text?.trim()?.takeIf { it.isNotEmpty() }
-    }
-
-    private fun aiWordCacheKey(term: String, sentence: String): String =
-        "word.v1|${settings.value.apiModel.trim()}|${term.trim().lowercase()}|${sentence.trim()}"
-
-    private fun aiSentenceCacheKey(mode: AiExplainMode, sentence: String): String =
-        "${mode.code}.v6|${settings.value.apiModel.trim()}|${sentence.trim()}"
+    // ---- Inspector Delegations ----
 
     fun inspectSelection(
         term: String,
@@ -1019,422 +1071,25 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
         cue: SubtitleCue?,
         fallbackWord: String? = null,
         pushHistory: Boolean = false,
-    ) {
-        val clean = term.trim()
-        if (clean.isEmpty()) return
-        if (pushHistory) {
-            _inspector.value?.let { inspectorBackStack.addLast(it) }
-        } else {
-            inspectorBackStack.clear()
-        }
-        if (_inspector.value == null) {
-            pausedByInspector = false
-        }
-        if (!_playback.value.paused) {
-            pausedByInspector = true
-            webController?.pause()
-        }
-        inspectorJob?.cancel()
-        lookupAiJob?.cancel()
+    ) = inspectorCoordinator.inspectSelection(term, categoryHint, cue, fallbackWord, pushHistory)
 
-        val allVocab = vocabItems.value
-        val savedLower = allVocab.map { it.term.lowercase() }.toSet()
-        val existingItem = allVocab.firstOrNull { it.term.equals(clean, ignoreCase = true) }
-        val sentenceText = cue?.text.orEmpty()
-        val cachedAi = aiExplainCache[aiWordCacheKey(clean, sentenceText)]
-
-        _inspector.value = InspectorState.WordLookup(
-            term = clean,
-            cue = cue,
-            category = categoryHint,
-            fallbackWord = fallbackWord?.takeIf { !it.equals(clean, ignoreCase = true) },
-            loading = true,
-            personalGloss = existingItem,
-            saved = existingItem != null,
-            aiOpen = cachedAi != null,
-            aiLoading = false,
-            aiMarkdown = cachedAi.orEmpty(),
-            aiFromCache = cachedAi != null,
-            savedTerms = savedLower,
-            canGoBack = inspectorBackStack.isNotEmpty(),
-        )
-
-        inspectorJob = viewModelScope.launch {
-            try {
-                // 1. Instant offline lookup in SubDict v0.4.1 (SQLite indexed <1ms)
-                val dictEntry = subDict.lookup(clean)
-                if (dictEntry != null) {
-                    val groups = SubDictData.groupSenses(dictEntry.senses)
-                    val sensePairs = groups.map { g ->
-                        g.label to dedupeChineseSenseParts(g.senses.map { it.cn })
-                    }
-                    val combinedMeaning = sensePairs.joinToString("\n") { (pos, cn) -> "[$pos] $cn" }
-                    val detectedCat = when {
-                        dictEntry.senses.any { it.pos == "phr" } || dictEntry.lemma.contains(' ') -> VocabCategory.PHRASE
-                        else -> categoryHint
-                    }
-                    val matchedVocab = allVocab.firstOrNull {
-                        it.term.equals(dictEntry.lemma, ignoreCase = true) ||
-                            it.term.equals(clean, ignoreCase = true)
-                    }
-                    val cachedLemmaAi = cachedAi ?: aiExplainCache[aiWordCacheKey(dictEntry.lemma, sentenceText)]
-                    val offlineResult = WordLookupResult(
-                        term = dictEntry.lemma,
-                        category = detectedCat,
-                        phonetic = dictEntry.phoneticUs.orEmpty(),
-                        partOfSpeech = groups.joinToString("/") { it.label },
-                        meaning = combinedMeaning,
-                        example = sentenceText,
-                        usedAi = false,
-                        dictSource = "SubDict v${dictEntry.dictVersion.removePrefix("v")}",
-                        senseGroups = sensePairs,
-                    )
-                    _inspector.update { current ->
-                        if (current is InspectorState.WordLookup && current.term == clean) {
-                            current.copy(
-                                loading = false,
-                                category = detectedCat,
-                                result = offlineResult,
-                                personalGloss = matchedVocab ?: current.personalGloss,
-                                error = null,
-                                saved = matchedVocab != null,
-                                aiOpen = current.aiOpen || cachedLemmaAi != null,
-                                aiMarkdown = current.aiMarkdown.ifBlank { cachedLemmaAi.orEmpty() },
-                                aiFromCache = current.aiFromCache || cachedLemmaAi != null,
-                            )
-                        } else current
-                    }
-                    return@launch
-                }
-
-                // 2. Offline dict miss: if AI Key configured, auto-expand inline "AI 此处意思";
-                // otherwise fall back cleanly to free translation.
-                if (settings.value.hasApiKey) {
-                    _inspector.update { current ->
-                        if (current is InspectorState.WordLookup && current.term == clean) {
-                            current.copy(
-                                loading = false,
-                                result = WordLookupResult(
-                                    term = clean,
-                                    category = categoryHint,
-                                    meaning = "",
-                                    example = sentenceText,
-                                    usedAi = false,
-                                ),
-                                error = null,
-                            )
-                        } else current
-                    }
-                    askAiForLookup(forceRegenerate = false)
-                } else {
-                    val res = apiClient.analyzeSelection(
-                        term = clean,
-                        categoryHint = categoryHint,
-                        sentence = sentenceText,
-                        settings = settings.value,
-                    )
-                    _inspector.update { current ->
-                        if (current is InspectorState.WordLookup && current.term == clean) {
-                            current.copy(
-                                loading = false,
-                                category = res.category,
-                                result = res,
-                                error = null,
-                            )
-                        } else current
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _inspector.update { current ->
-                    if (current is InspectorState.WordLookup && current.term == clean) {
-                        current.copy(
-                            loading = false,
-                            error = e.message ?: "查询失败",
-                        )
-                    } else current
-                }
-            }
-        }
-    }
-
-    fun askAiForLookup(forceRegenerate: Boolean = false) {
-        val current = _inspector.value as? InspectorState.WordLookup ?: return
-        val targetWord = current.result?.term?.ifBlank { current.term } ?: current.term
-        val sentence = current.cue?.text.orEmpty()
-        val cacheKey = aiWordCacheKey(targetWord, sentence)
-
-        if (!forceRegenerate) {
-            val cached = aiExplainCache[cacheKey]
-            if (!cached.isNullOrBlank()) {
-                _inspector.update { cur ->
-                    if (cur is InspectorState.WordLookup && cur.term == current.term) {
-                        cur.copy(
-                            aiOpen = true,
-                            aiLoading = false,
-                            aiMarkdown = cached,
-                            aiFromCache = true,
-                            aiError = null,
-                        )
-                    } else cur
-                }
-                return
-            }
-        }
-
-        lookupAiJob?.cancel()
-        _inspector.update { cur ->
-            if (cur is InspectorState.WordLookup && cur.term == current.term) {
-                cur.copy(
-                    aiOpen = true,
-                    aiLoading = true,
-                    aiError = null,
-                    aiFromCache = false,
-                )
-            } else cur
-        }
-
-        lookupAiJob = viewModelScope.launch {
-            try {
-                val md = apiClient.explainWordInContext(
-                    word = targetWord,
-                    sentence = sentence.ifBlank { targetWord },
-                    prevSentence = neighborSentence(current.cue, -1),
-                    nextSentence = neighborSentence(current.cue, +1),
-                    videoTitle = _playback.value.videoTitle,
-                    settings = settings.value,
-                    onStreamUpdate = { partial ->
-                        _inspector.update { cur ->
-                            if (cur is InspectorState.WordLookup && cur.term == current.term) {
-                                cur.copy(
-                                    aiOpen = true,
-                                    aiLoading = true,
-                                    aiMarkdown = partial,
-                                    aiError = null,
-                                )
-                            } else cur
-                        }
-                    },
-                )
-                aiExplainCache[cacheKey] = md
-                _inspector.update { cur ->
-                    if (cur is InspectorState.WordLookup && cur.term == current.term) {
-                        cur.copy(
-                            aiOpen = true,
-                            aiLoading = false,
-                            aiMarkdown = md,
-                            aiFromCache = false,
-                            aiError = null,
-                        )
-                    } else cur
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _inspector.update { cur ->
-                    if (cur is InspectorState.WordLookup && cur.term == current.term) {
-                        cur.copy(
-                            aiOpen = true,
-                            aiLoading = false,
-                            aiError = e.message ?: "AI 分析失败",
-                        )
-                    } else cur
-                }
-            }
-        }
-    }
-
-    fun switchInspectorToFallbackWord() {
-        val current = _inspector.value as? InspectorState.WordLookup ?: return
-        val fallback = current.fallbackWord ?: return
-        inspectSelection(fallback, VocabCategory.WORD, current.cue, fallbackWord = null, pushHistory = false)
-    }
-
-    fun updateInspectorCategory(category: VocabCategory) {
-        _inspector.update { current ->
-            if (current is InspectorState.WordLookup) current.copy(category = category) else current
-        }
-    }
-
-    fun saveCurrentLookup(customMeaning: String? = null) {
-        val state = _inspector.value as? InspectorState.WordLookup ?: return
-        val res = state.result
-        val cue = state.cue
-        val cueZh = cue?.let { _translations.value[it.index] }.orEmpty()
-        val canonicalTerm = res?.term?.trim()?.ifEmpty { null } ?: state.term
-
-        // Prefer explicit custom meaning -> AI "在此处的意思" quote -> concise first dict sense -> full meaning
-        val aiContextGloss = extractAiContextGloss(state.aiMarkdown)
-        val firstDictSense = res?.senseGroups?.firstOrNull()?.second?.split('；', ';')?.take(2)?.joinToString("；").orEmpty()
-        val resolvedMeaning = customMeaning?.trim()?.ifEmpty { null }
-            ?: aiContextGloss.ifBlank { null }
-            ?: firstDictSense.ifBlank { null }
-            ?: res?.meaning.orEmpty()
-
-        val notes = buildString {
-            if (res != null && res.senseGroups.size > 1) {
-                append(res.senseGroups.joinToString("\n") { (p, cn) -> "[$p] $cn" })
-            } else if (state.aiMarkdown.isNotBlank() && aiContextGloss.isBlank()) {
-                append(state.aiMarkdown.take(260))
-            }
-        }
-
-        val item = VocabItem(
-            term = canonicalTerm,
-            category = state.category,
-            phonetic = res?.phonetic.orEmpty(),
-            meaning = resolvedMeaning,
-            usageNotes = notes,
-            exampleSentence = cue?.text?.ifBlank { res?.example.orEmpty() } ?: res?.example.orEmpty(),
-            exampleTranslation = cueZh,
-            videoId = _playback.value.videoId.orEmpty(),
-            videoTitle = _playback.value.videoTitle,
-            timestampSec = cue?.start ?: _playbackTimeSec.value,
-        )
-        viewModelScope.launch {
-            vocabRepository.saveItem(item)
-            refreshDueClock()
-            _inspector.update { cur ->
-                if (cur is InspectorState.WordLookup && cur.term == state.term) {
-                    cur.copy(
-                        saved = true,
-                        personalGloss = item,
-                        savedTerms = cur.savedTerms + canonicalTerm.lowercase(),
-                    )
-                } else cur
-            }
-            showToast("已加入复习：「$canonicalTerm」")
-        }
-    }
+    fun askAiForLookup(forceRegenerate: Boolean = false) = inspectorCoordinator.askAiForLookup(forceRegenerate)
+    fun switchInspectorToFallbackWord() = inspectorCoordinator.switchToFallbackWord()
+    fun updateInspectorCategory(category: VocabCategory) = inspectorCoordinator.updateCategory(category)
+    fun saveCurrentLookup(customMeaning: String? = null) = inspectorCoordinator.saveCurrentLookup(customMeaning)
 
     fun extractSentenceExpressions(
         cue: SubtitleCue,
         mode: AiExplainMode = AiExplainMode.WORD_BY_WORD,
         forceRegenerate: Boolean = false,
-    ) {
-        if (_inspector.value == null) {
-            pausedByInspector = false
-        }
-        if (!_playback.value.paused) {
-            pausedByInspector = true
-            webController?.pause()
-        }
-        inspectorBackStack.clear()
-        inspectorJob?.cancel()
-        lookupAiJob?.cancel()
+    ) = inspectorCoordinator.extractSentenceExpressions(cue, mode, forceRegenerate)
 
-        val existingLower = vocabItems.value.map { it.term.lowercase() }.toSet()
-        val cacheKey = aiSentenceCacheKey(mode, cue.text)
-        if (!forceRegenerate) {
-            val cached = aiExplainCache[cacheKey]
-            if (!cached.isNullOrBlank()) {
-                _inspector.value = InspectorState.SentenceExplain(
-                    cue = cue,
-                    mode = mode,
-                    loading = false,
-                    markdown = cached,
-                    fromCache = true,
-                    savedTerms = existingLower,
-                )
-                return
-            }
-        }
+    fun switchSentenceExplainMode(mode: AiExplainMode) = inspectorCoordinator.switchSentenceExplainMode(mode)
+    fun regenerateSentenceExplain() = inspectorCoordinator.regenerateSentenceExplain()
+    fun lookupTermFromAi(term: String, cue: SubtitleCue?) = inspectorCoordinator.lookupTermFromAi(term, cue)
+    fun saveTermFromAi(term: String, gloss: String, cue: SubtitleCue?) = inspectorCoordinator.saveTermFromAi(term, gloss, cue)
 
-        _inspector.value = InspectorState.SentenceExplain(
-            cue = cue,
-            mode = mode,
-            loading = true,
-            savedTerms = existingLower,
-        )
-        inspectorJob = viewModelScope.launch {
-            try {
-                val md = apiClient.explainSentence(
-                    sentence = cue.text,
-                    prevSentence = neighborSentence(cue, -1),
-                    nextSentence = neighborSentence(cue, +1),
-                    videoTitle = _playback.value.videoTitle,
-                    mode = mode,
-                    settings = settings.value,
-                    onStreamUpdate = { partial ->
-                        _inspector.update { current ->
-                            if (current is InspectorState.SentenceExplain && current.cue.id == cue.id && current.mode == mode) {
-                                current.copy(loading = true, markdown = partial, fromCache = false, error = null)
-                            } else current
-                        }
-                    },
-                )
-                aiExplainCache[cacheKey] = md
-                _inspector.update { current ->
-                    if (current is InspectorState.SentenceExplain && current.cue.id == cue.id && current.mode == mode) {
-                        current.copy(loading = false, markdown = md, fromCache = false, error = null)
-                    } else current
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _inspector.update { current ->
-                    if (current is InspectorState.SentenceExplain && current.cue.id == cue.id && current.mode == mode) {
-                        current.copy(loading = false, error = e.message ?: "拆解失败")
-                    } else current
-                }
-            }
-        }
-    }
-
-    fun switchSentenceExplainMode(mode: AiExplainMode) {
-        val current = _inspector.value as? InspectorState.SentenceExplain ?: return
-        if (current.mode == mode && !current.loading) return
-        extractSentenceExpressions(current.cue, mode = mode, forceRegenerate = false)
-    }
-
-    fun regenerateSentenceExplain() {
-        val current = _inspector.value as? InspectorState.SentenceExplain ?: return
-        extractSentenceExpressions(current.cue, mode = current.mode, forceRegenerate = true)
-    }
-
-    fun lookupTermFromAi(term: String, cue: SubtitleCue?) {
-        val clean = term.trim()
-        if (clean.isEmpty()) return
-        val cat = if (clean.contains(' ')) VocabCategory.PHRASE else VocabCategory.WORD
-        inspectSelection(clean, cat, cue, fallbackWord = null, pushHistory = true)
-    }
-
-    fun saveTermFromAi(term: String, gloss: String, cue: SubtitleCue?) {
-        val clean = term.trim()
-        if (clean.isEmpty()) return
-        val cat = when {
-            clean.contains("...") || clean.contains("sb") || clean.contains("sth") -> VocabCategory.COLLOCATION
-            clean.contains(' ') -> VocabCategory.PHRASE
-            else -> VocabCategory.WORD
-        }
-        val cueZh = cue?.let { _translations.value[it.index] }.orEmpty()
-        viewModelScope.launch {
-            val dictEntry = runCatching { subDict.lookup(clean) }.getOrNull()
-            val fallbackMeaning = dictEntry?.senses?.firstOrNull()?.cn.orEmpty()
-            val item = VocabItem(
-                term = clean,
-                category = cat,
-                phonetic = dictEntry?.phoneticUs.orEmpty(),
-                meaning = gloss.trim().ifBlank { fallbackMeaning },
-                exampleSentence = cue?.text.orEmpty(),
-                exampleTranslation = cueZh,
-                videoId = _playback.value.videoId.orEmpty(),
-                videoTitle = _playback.value.videoTitle,
-                timestampSec = cue?.start ?: _playbackTimeSec.value,
-            )
-            vocabRepository.saveItem(item)
-            refreshDueClock()
-            _inspector.update { cur ->
-                when (cur) {
-                    is InspectorState.SentenceExplain -> cur.copy(savedTerms = cur.savedTerms + clean.lowercase())
-                    is InspectorState.WordLookup -> cur.copy(savedTerms = cur.savedTerms + clean.lowercase())
-                    null -> null
-                }
-            }
-            showToast("已加入复习：「$clean」")
-        }
-    }
+    // ---- Vocabulary & Review ----
 
     fun addManualVocab(
         term: String,
@@ -1519,13 +1174,8 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
         showToast(if (mastered) "已标记「${item.term}」为已掌握，不再进入每日队列" else "已将「${item.term}」恢复到待复习队列")
     }
 
-    fun selectReviewQueueOrder(order: ReviewQueueOrder) {
-        updateSettings { it.copy(reviewQueueOrder = order) }
-    }
-
-    fun selectReviewAutoPlayMode(mode: ReviewAutoPlayMode) {
-        updateSettings { it.copy(reviewAutoPlayMode = mode) }
-    }
+    fun selectReviewQueueOrder(order: ReviewQueueOrder) = updateSettings { it.copy(reviewQueueOrder = order) }
+    fun selectReviewAutoPlayMode(mode: ReviewAutoPlayMode) = updateSettings { it.copy(reviewAutoPlayMode = mode) }
 
     fun deleteVocab(id: Long) {
         viewModelScope.launch {
@@ -1542,16 +1192,17 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
         }
         _activeScreen.value = AppScreen.WATCH
         _playback.update { it.copy(studyMode = true) }
-        // Fast SPA seek if user is already on the same video; otherwise SPA watch switch
         if (_playback.value.isWatchPage && _playback.value.videoId == item.videoId) {
             webController?.seekTo(item.timestampSec, autoPlay = true)
         } else {
+            openingVideoId = item.videoId
             triggerWatchTransitionVeil()
             webController?.navigateToVideoSpa(item.videoId, item.timestampSec)
         }
     }
 
     fun exportVocabJson(): String = vocabRepository.exportToJson()
+    fun exportVocabAnkiTsv(): String = vocabRepository.exportToAnkiTsv()
 
     fun importVocabJson(raw: String) {
         viewModelScope.launch {
@@ -1565,12 +1216,8 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun speak(text: String) {
-        val err = ttsSpeaker.speak(text) { asyncErr ->
-            showToast(asyncErr)
-        }
-        if (!err.isNullOrBlank()) {
-            showToast(err)
-        }
+        val err = ttsSpeaker.speak(text) { asyncErr -> showToast(asyncErr) }
+        if (!err.isNullOrBlank()) showToast(err)
     }
 
     // ---- Settings ----
@@ -1584,9 +1231,7 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
             prev.apiKey != next.apiKey ||
             prev.apiModel != next.apiModel
         ) {
-            if (_apiTestState.value.message != null) {
-                _apiTestState.value = ApiTestState()
-            }
+            if (_apiTestState.value.message != null) _apiTestState.value = ApiTestState()
         }
         if (prev.showVideoOverlay != next.showVideoOverlay) {
             _playback.update { it.copy(showVideoOverlay = next.showVideoOverlay) }
@@ -1601,6 +1246,7 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
             pushThemeToBridge(next)
         }
         if (prev.sentenceMergeMode != next.sentenceMergeMode) {
+            translationCoordinator.cancelActiveJob()
             webController?.setSentenceMergeMode(next.sentenceMergeMode.code)
         }
         if (prev.showVideoOverlay != next.showVideoOverlay ||
@@ -1614,20 +1260,14 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
         if (prev.targetLanguage != next.targetLanguage ||
             prev.subtitleTranslateEngine != next.subtitleTranslateEngine
         ) {
-            if (_translateTestState.value.message != null) {
-                _translateTestState.value = ApiTestState()
-            }
-            if (_playback.value.showTranslations && _cues.value.isNotEmpty()) {
-                _translations.value = emptyMap()
-                webController?.pushTranslations(emptyMap(), reset = true)
-                startBackgroundTranslation()
-            }
+            if (_translateTestState.value.message != null) _translateTestState.value = ApiTestState()
+            translationCoordinator.cancelAndReset()
+            webController?.pushTranslations(emptyMap(), reset = true)
+            if (_playback.value.showTranslations && _cues.value.isNotEmpty()) translationCoordinator.start()
         }
     }
 
-    fun updateInspectorFontScale(scale: Float) {
-        updateSettings { it.copy(inspectorFontScale = scale) }
-    }
+    fun updateInspectorFontScale(scale: Float) = updateSettings { it.copy(inspectorFontScale = scale) }
 
     fun commitInspectorGeometry(widthDp: Float, heightDp: Float, posXFrac: Float, posYFrac: Float) {
         updateSettings {
@@ -1717,15 +1357,9 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
         _apiTestState.value = ApiTestState(testing = true, message = "正在测试连接…", success = null)
         viewModelScope.launch {
             runCatching { apiClient.testConnection(settings.value) }
-                .onSuccess { msg ->
-                    _apiTestState.value = ApiTestState(testing = false, message = msg, success = true)
-                }
+                .onSuccess { msg -> _apiTestState.value = ApiTestState(testing = false, message = msg, success = true) }
                 .onFailure { err ->
-                    _apiTestState.value = ApiTestState(
-                        testing = false,
-                        message = err.message ?: "连接失败",
-                        success = false,
-                    )
+                    _apiTestState.value = ApiTestState(testing = false, message = err.message ?: "连接失败", success = false)
                 }
         }
     }
@@ -1734,66 +1368,34 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
         _translateTestState.value = ApiTestState(testing = true, message = "正在测试翻译引擎…", success = null)
         viewModelScope.launch {
             runCatching { apiClient.testTranslateEngine(settings.value) }
-                .onSuccess { msg ->
-                    _translateTestState.value = ApiTestState(testing = false, message = msg, success = true)
-                }
+                .onSuccess { msg -> _translateTestState.value = ApiTestState(testing = false, message = msg, success = true) }
                 .onFailure { err ->
-                    _translateTestState.value = ApiTestState(
-                        testing = false,
-                        message = err.message ?: "翻译引擎不可用",
-                        success = false,
-                    )
+                    _translateTestState.value = ApiTestState(testing = false, message = err.message ?: "翻译引擎不可用", success = false)
                 }
         }
     }
 
     fun clearWebCache() {
         webController?.clearCache()
-        showToast("已清理浏览器缓存")
+        viewModelScope.launch {
+            homeFeedCacheStore.clearThumbnailCache()
+            ttsSpeaker.clearAudioCache()
+            shadowingRecorder.clearCache()
+            showToast("已清理浏览器、封面与发音录音缓存")
+        }
     }
 
     fun clearTranslationCache() {
-        translationJob?.cancel()
-        _isTranslating.value = false
-        translationCache.clear()
-        viewModelScope.launch {
-            translationCacheStore.clearAll()
-            showToast("已清理全部字幕翻译缓存")
-            if (_playback.value.isWatchPage && _playback.value.showTranslations && _cues.value.isNotEmpty()) {
-                _translations.value = emptyMap()
-                webController?.pushTranslations(emptyMap(), reset = true)
-                startBackgroundTranslation()
-            }
-        }
+        inspectorCoordinator.clearPersistentCache()
+        translationCoordinator.clearAllCache()
     }
 
-    fun retranslateCurrentVideo() {
-        val videoId = _playback.value.videoId
-        val cueList = _cues.value
-        if (videoId.isNullOrBlank() || cueList.isEmpty()) {
-            showToast("当前没有可重翻的字幕")
-            return
-        }
-        translationJob?.cancel()
-        val key = translationCacheKey(videoId, _activeTrackId.value, settings.value.targetLanguage)
-        translationCache.remove(key)
-        _translations.value = emptyMap()
-        _translateError.value = null
-        webController?.pushTranslations(emptyMap(), reset = true)
-        viewModelScope.launch {
-            translationCacheStore.delete(key)
-            if (!_playback.value.showTranslations) {
-                _playback.update { it.copy(showTranslations = true) }
-                pushOverlayConfig()
-            }
-            showToast("正在重新翻译当前视频字幕…")
-            startBackgroundTranslation(videoId, _activeTrackId.value, _trackLanguage.value, cueList)
-        }
-    }
+    fun retranslateCurrentVideo() = translationCoordinator.retranslateCurrentVideo()
 
     override fun onCleared() {
         persistCurrentWatchProgress(force = true)
         ttsSpeaker.shutdown()
+        shadowingCoordinator.shutdown()
         super.onCleared()
     }
 
@@ -1803,6 +1405,14 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
             """https?://(?:www\.|m\.|music\.)?(?:youtube\.com/(?:watch\?[^\s]+|shorts/[A-Za-z0-9_-]{6,}(?:\?[^\s]+)?|live/[A-Za-z0-9_-]{6,}(?:\?[^\s]+)?)|youtu\.be/[A-Za-z0-9_-]{6,}(?:\?[^\s]+)?)""",
             RegexOption.IGNORE_CASE,
         )
+
+        internal fun normalizeLoopRange(startIndex: Int, endIndex: Int, cueCount: Int): Pair<Int, Int>? {
+            if (cueCount <= 0) return null
+            val last = cueCount - 1
+            val a = startIndex.coerceIn(0, last)
+            val b = (if (endIndex < 0) a else endIndex).coerceIn(0, last)
+            return if (a <= b) a to b else b to a
+        }
 
         internal fun extractAiContextGloss(markdown: String): String {
             if (markdown.isBlank()) return ""
@@ -1828,9 +1438,7 @@ class SubJumpViewModel(application: Application) : AndroidViewModel(application)
             for (raw in rawSenses) {
                 for (part in raw.split(SENSE_SPLIT_RE)) {
                     val clean = part.trim()
-                    if (clean.isNotEmpty()) {
-                        seen.add(clean)
-                    }
+                    if (clean.isNotEmpty()) seen.add(clean)
                 }
             }
             return seen.joinToString("；")

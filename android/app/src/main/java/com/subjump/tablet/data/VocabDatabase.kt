@@ -18,6 +18,11 @@ import org.json.JSONObject
 class VocabDatabaseHelper(context: Context) :
     SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.enableWriteAheadLogging()
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -215,6 +220,24 @@ class VocabDatabaseHelper(context: Context) :
         return true
     }
 
+    fun importBatch(items: List<Pair<VocabItem, Boolean>>): Int {
+        if (items.isEmpty()) return 0
+        val wdb = writableDatabase
+        var imported = 0
+        wdb.beginTransaction()
+        try {
+            for ((item, overwriteStats) in items) {
+                if (item.term.trim().isEmpty()) continue
+                upsert(item, overwriteReviewStats = overwriteStats)
+                imported += 1
+            }
+            wdb.setTransactionSuccessful()
+        } finally {
+            wdb.endTransaction()
+        }
+        return imported
+    }
+
     fun deleteById(id: Long) {
         writableDatabase.delete(TABLE_VOCAB, "id = ?", arrayOf(id.toString()))
     }
@@ -341,15 +364,45 @@ class VocabRepository(context: Context) {
         return arr.toString(2)
     }
 
+    fun exportToAnkiTsv(): String {
+        fun cleanCell(raw: String): String =
+            raw.replace('\t', ' ').replace("\r\n", "<br>").replace("\n", "<br>").trim()
+
+        val sb = StringBuilder()
+        for (item in _items.value) {
+            val front = buildString {
+                append(cleanCell(item.term))
+                if (item.phonetic.isNotBlank()) {
+                    append("<br>")
+                    append(cleanCell(item.phonetic))
+                }
+            }
+            val back = buildString {
+                append(cleanCell(item.meaning))
+                if (item.exampleSentence.isNotBlank()) {
+                    append("<br><br>")
+                    append(cleanCell(item.exampleSentence))
+                }
+                if (item.exampleTranslation.isNotBlank()) {
+                    append("<br>")
+                    append(cleanCell(item.exampleTranslation))
+                }
+            }
+            val tags = listOf("subjump", item.category.code).joinToString(" ")
+            sb.append(front).append('\t').append(back).append('\t').append(tags).append('\n')
+        }
+        return sb.toString()
+    }
+
     suspend fun importFromJson(raw: String): Int = withContext(Dispatchers.IO) {
         val arr = JSONArray(raw.trim())
-        var imported = 0
+        val parsed = ArrayList<Pair<VocabItem, Boolean>>(arr.length())
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
             val term = obj.optString("term").trim()
             if (term.isEmpty()) continue
             val hasSm2 = obj.has("repetitions") || obj.has("nextReviewAt") || obj.has("easeFactor")
-            db.upsert(
+            parsed.add(
                 VocabItem(
                     term = term,
                     category = VocabCategory.fromCode(obj.optString("category")),
@@ -375,11 +428,10 @@ class VocabRepository(context: Context) {
                     dailyScore = obj.optInt("dailyScore", 0).coerceIn(0, GlideSrsScheduler.DAILY_PASS_SCORE),
                     dailyDate = obj.optString("dailyDate", ""),
                     lastReviewAt = obj.optLong("lastReviewAt", 0L).coerceAtLeast(0L),
-                ),
-                overwriteReviewStats = hasSm2,
+                ) to hasSm2
             )
-            imported += 1
         }
+        val imported = db.importBatch(parsed)
         _items.value = db.queryAll()
         imported
     }

@@ -5,25 +5,23 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Monochrome cinema frame outline -->
+    <!-- Monochrome sloped horizon progress track & orb -->
     <path
-        android:pathData="M38,27 L70,27 C75.52,27 80,31.48 80,37 L80,55 C80,60.52 75.52,65 70,65 L38,65 C32.48,65 28,60.52 28,55 L28,37 C28,31.48 32.48,27 38,27 Z"
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="3.2" />
+        android:pathData="M24,76.1 L72,73.3"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M72,70.1 A3.2,3.2 0 1,1 71.99,70.1 Z" />
 
-    <!-- Rounded Play glyph -->
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M48.8,37.2 C47.1,36.2 45.2,37.4 45.2,39.4 L45.2,52.6 C45.2,54.6 47.1,55.8 48.8,54.8 L62.0,48.2 C63.7,47.2 63.7,44.8 62.0,43.8 Z" />
-
-    <!-- Subtitle bars -->
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M31.4,71.5 L47.6,71.5 C48.93,71.5 50,72.57 50,73.9 C50,75.23 48.93,76.3 47.6,76.3 L31.4,76.3 C30.07,76.3 29,75.23 29,73.9 C29,72.57 30.07,71.5 31.4,71.5 Z" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M55.4,71.5 L76.6,71.5 C77.93,71.5 79,72.57 79,73.9 C79,75.23 77.93,76.3 76.6,76.3 L55.4,76.3 C54.07,76.3 53,75.23 53,73.9 C53,72.57 54.07,71.5 55.4,71.5 Z" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M39.8,79.2 L68.2,79.2 C69.19,79.2 70,80.01 70,81 C70,81.99 69.19,82.8 68.2,82.8 L39.8,82.8 C38.81,82.8 38,81.99 38,81 C38,80.01 38.81,79.2 39.8,79.2 Z" />
+    <!-- Monochrome -12 deg tilted Play triangle -->
+    <group
+        android:pivotX="53.4"
+        android:pivotY="52.6"
+        android:rotation="-12">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M43.2,34.0 C39.5,31.9 35.0,34.5 35.0,38.8 L35.0,66.4 C35.0,70.7 39.5,73.3 43.2,71.2 L68.4,57.3 C72.1,55.2 72.1,50.0 68.4,47.9 Z" />
+    </group>
 </vector>

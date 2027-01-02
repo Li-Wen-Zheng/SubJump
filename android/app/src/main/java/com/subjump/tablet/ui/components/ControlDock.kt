@@ -19,6 +19,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -142,6 +144,7 @@ private fun nearestSpeedIndex(rate: Float): Int {
 fun ControlDock(
     playback: PlaybackState,
     playbackTimeFlow: StateFlow<Double>,
+    cues: List<com.subjump.tablet.model.SubtitleCue>,
     speedPresets: List<Float>,
     dueCount: Int,
     isLandscape: Boolean,
@@ -153,6 +156,8 @@ fun ControlDock(
     onSeekToSeconds: (Double) -> Unit,
     onPrevCue: () -> Unit,
     onReplayCue: () -> Unit,
+    onSlowReplay: (Boolean) -> Unit,
+    onToggleVideoOverlay: () -> Unit,
     onTogglePlay: () -> Unit,
     onNextCue: () -> Unit,
     onToggleLoop: () -> Unit,
@@ -172,21 +177,24 @@ fun ControlDock(
     ) {
         // Always-accessible interactive timeline scrubber along the top edge of ControlDock
         InteractiveTimelineScrubber(
-            timeFlow = playbackTimeFlow,
+            timeFlow = playbackTimeFlow, cues = cues,
             duration = playback.duration,
             onSeekToSeconds = onSeekToSeconds,
         )
 
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val dockMaxWidth = maxWidth
-            val wideLayout = isLandscape && dockMaxWidth >= 1140.dp && LocalDensity.current.fontScale <= 1.05f
+            val wideLayout = isLandscape && dockMaxWidth >= 1190.dp && LocalDensity.current.fontScale <= 1.05f
 
+            val compactNavigation = dockMaxWidth < 1360.dp
+            val iconStudy = dockMaxWidth < 1230.dp
+            val presetSelected = speedPresets.take(3).any { abs(it - playback.playbackRate) < 0.015f }
             if (wideLayout) {
                 // Landscape / Wide Tablet: 4 clearly separated elevated surface islands with locked widths (zero jitter)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(66.dp)
+                        .height(68.dp)
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -195,12 +203,14 @@ fun ControlDock(
                     DockIsland {
                         DockButton(
                             icon = SubJumpIcons.Home,
+                            compactIconOnly = compactNavigation,
                             label = "首页",
                             fixedWidth = 56.dp,
                             onClick = onHome,
                         )
                         DockButton(
                             icon = SubJumpIcons.PanelRight,
+                            compactIconOnly = compactNavigation,
                             label = if (playback.studyMode) "原网页" else "分栏",
                             active = !playback.studyMode,
                             fixedWidth = 68.dp,
@@ -209,6 +219,7 @@ fun ControlDock(
                         if (isLandscape && playback.studyMode) {
                             DockButton(
                                 icon = SubJumpIcons.SwapHoriz,
+                                compactIconOnly = compactNavigation,
                                 label = if (subtitleOnLeft) "左幕" else "左右",
                                 active = subtitleOnLeft,
                                 fixedWidth = 56.dp,
@@ -240,7 +251,7 @@ fun ControlDock(
                             DockButton(
                                 icon = SubJumpIcons.Prev,
                                 label = "上一句",
-                                fixedWidth = 68.dp,
+                                fixedWidth = 76.dp,
                                 kick = DockIconKick.NUDGE_LEFT,
                                 strongHaptic = true,
                                 onClick = onPrevCue,
@@ -254,7 +265,7 @@ fun ControlDock(
                             DockButton(
                                 icon = SubJumpIcons.Next,
                                 label = "下一句",
-                                fixedWidth = 68.dp,
+                                fixedWidth = 76.dp,
                                 kick = DockIconKick.NUDGE_RIGHT,
                                 strongHaptic = true,
                                 onClick = onNextCue,
@@ -262,9 +273,10 @@ fun ControlDock(
                             DockButton(
                                 icon = SubJumpIcons.Replay,
                                 label = "重播",
-                                fixedWidth = 56.dp,
+                                fixedWidth = 66.dp,
                                 kick = DockIconKick.SPIN_CCW,
                                 strongHaptic = true,
+                                onHold = onSlowReplay, replayRate = playback.playbackRate,
                                 onClick = onReplayCue,
                             )
                         }
@@ -282,6 +294,7 @@ fun ControlDock(
                         DockIslandDivider()
                         AppleSpeedWheelControl(
                             currentRate = playback.playbackRate,
+                            presetSelected = presetSelected,
                             expanded = speedWheelOpen,
                             onExpandChange = { speedWheelOpen = it },
                             onSelectSpeed = onSelectSpeed,
@@ -306,15 +319,33 @@ fun ControlDock(
                             kick = DockIconKick.POP,
                             onClick = onToggleAutoPause,
                         )
+                        DockButton(
+                            icon = SubJumpIcons.Captions,
+                            label = "字幕",
+                            compactIconOnly = iconStudy,
+                            active = playback.showVideoOverlay,
+                            fixedWidth = 56.dp,
+                            onClick = onToggleVideoOverlay,
+                        )
+                        DockButton(
+                            icon = if (maskSidebarTranslation) SubJumpIcons.EyeOff else SubJumpIcons.Eye,
+                            label = "遮译",
+                            compactIconOnly = iconStudy,
+                            active = maskSidebarTranslation,
+                            fixedWidth = 56.dp,
+                            onClick = onToggleMaskSidebar,
+                        )
                         DockIslandDivider()
                         DockButton(
                             icon = SubJumpIcons.BookOpen,
+                            compactIconOnly = compactNavigation,
                             label = "复习",
                             badge = if (dueCount > 0) dueCount.coerceAtMost(99).toString() else null,
                             onClick = onOpenReview,
                         )
                         DockButton(
                             icon = SubJumpIcons.Settings,
+                            compactIconOnly = compactNavigation,
                             label = "设置",
                             fixedWidth = 56.dp,
                             onClick = onOpenSettings,
@@ -329,7 +360,7 @@ fun ControlDock(
                         .padding(horizontal = 12.dp, vertical = 7.dp),
                     verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    val compact = dockMaxWidth < 680.dp
+                    val compact = dockMaxWidth < 730.dp
                     val narrow = dockMaxWidth < 540.dp
 
                     // Row 1: Left [Home | Clock]  —  Center Hero [Prev | Play | Next | Replay]  —  Right [Review | Settings]
@@ -369,7 +400,7 @@ fun ControlDock(
                                     icon = SubJumpIcons.Prev,
                                     label = "上一句",
                                     compactIconOnly = compact,
-                                    fixedWidth = if (compact) null else 68.dp,
+                                    fixedWidth = if (compact) null else 76.dp,
                                     kick = DockIconKick.NUDGE_LEFT,
                                     strongHaptic = true,
                                     onClick = onPrevCue,
@@ -379,7 +410,7 @@ fun ControlDock(
                                     icon = SubJumpIcons.Next,
                                     label = "下一句",
                                     compactIconOnly = compact,
-                                    fixedWidth = if (compact) null else 68.dp,
+                                    fixedWidth = if (compact) null else 76.dp,
                                     kick = DockIconKick.NUDGE_RIGHT,
                                     strongHaptic = true,
                                     onClick = onNextCue,
@@ -388,9 +419,10 @@ fun ControlDock(
                                     icon = SubJumpIcons.Replay,
                                     label = "重播",
                                     compactIconOnly = compact,
-                                    fixedWidth = if (compact) null else 56.dp,
+                                    fixedWidth = if (compact) null else 66.dp,
                                     kick = DockIconKick.SPIN_CCW,
                                     strongHaptic = true,
+                                    onHold = onSlowReplay, replayRate = playback.playbackRate,
                                     onClick = onReplayCue,
                                 )
                             }
@@ -417,7 +449,7 @@ fun ControlDock(
                     }
 
                     // Row 2: Left [3-Step Speed Presets | Speed Wheel]  —  Right [Loop | AutoPause | Mask | StudyMode]
-                    val row2Scrollable = dockMaxWidth < 560.dp
+                    val row2Scrollable = dockMaxWidth < 640.dp
                     val row2Mod = if (row2Scrollable) {
                         Modifier
                             .fillMaxWidth()
@@ -446,6 +478,7 @@ fun ControlDock(
                             DockIslandDivider()
                             AppleSpeedWheelControl(
                                 currentRate = playback.playbackRate,
+                                presetSelected = presetSelected,
                                 expanded = speedWheelOpen,
                                 onExpandChange = { speedWheelOpen = it },
                                 onSelectSpeed = onSelectSpeed,
@@ -475,6 +508,13 @@ fun ControlDock(
                                 onClick = onToggleAutoPause,
                             )
                             DockIslandDivider()
+                            DockButton(
+                                icon = SubJumpIcons.Captions,
+                                label = "字幕",
+                                active = playback.showVideoOverlay,
+                                fixedWidth = 56.dp,
+                                onClick = onToggleVideoOverlay,
+                            )
                             DockButton(
                                 icon = if (maskSidebarTranslation) SubJumpIcons.EyeOff else SubJumpIcons.Eye,
                                 label = "遮译文",
@@ -606,6 +646,7 @@ private fun DockIslandDivider() {
 @Composable
 private fun AppleSpeedWheelControl(
     currentRate: Float,
+    presetSelected: Boolean,
     expanded: Boolean,
     onExpandChange: (Boolean) -> Unit,
     onSelectSpeed: (Float) -> Unit,
@@ -620,8 +661,12 @@ private fun AppleSpeedWheelControl(
     var scrubPreviewIndex by remember { mutableIntStateOf(nearestSpeedIndex(currentRate)) }
     val pillKick = remember { Animatable(0f) }
 
-    val active = abs(currentRate - 1.0f) > 0.01f
-    val label = formatSpeedRate(if (verticalScrubbing) SPEED_OPTIONS[scrubPreviewIndex] else currentRate)
+    val active = !presetSelected
+    val label = when {
+        verticalScrubbing -> formatSpeedRate(SPEED_OPTIONS[scrubPreviewIndex])
+        presetSelected -> "微调"
+        else -> formatSpeedRate(currentRate)
+    }
 
     Box(contentAlignment = Alignment.Center) {
         // Trigger pill supporting BOTH tap (open full 3D wheel) AND direct vertical drag (instant scrub)
@@ -637,7 +682,7 @@ private fun AppleSpeedWheelControl(
                 if (verticalScrubbing || expanded || active) SubJumpColors.AccentBorder else SubJumpColors.Border,
             ),
             modifier = Modifier
-                .width(72.dp)
+                .width(66.dp)
                 .graphicsLayer {
                     val kick = pillKick.value
                     scaleX = 1f + kick * 0.06f
@@ -1001,6 +1046,7 @@ private fun AppleAlarmSpeedWheelPopover(
  */
 @Composable
 private fun InteractiveTimelineScrubber(
+    cues: List<com.subjump.tablet.model.SubtitleCue>,
     timeFlow: StateFlow<Double>,
     duration: Double,
     onSeekToSeconds: (Double) -> Unit,
@@ -1013,14 +1059,12 @@ private fun InteractiveTimelineScrubber(
     var scrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
 
+    var fine by remember { mutableStateOf(false) }
+    fun preview(at: Double) = cues.getOrNull(cues.binarySearch { it.start.compareTo(at) }.let { if (it < 0) -it - 2 else it })
+    val latestCues by rememberUpdatedState(cues)
     val latestDuration by rememberUpdatedState(duration)
     val latestOnSeek by rememberUpdatedState(onSeekToSeconds)
 
-    val rawFraction = if (duration > 0.5) {
-        (currentTime / duration).toFloat().coerceIn(0f, 1f)
-    } else 0f
-
-    val displayFraction = if (scrubbing) scrubFraction else rawFraction
     val animatedTrackHeight by animateDpAsState(
         targetValue = if (scrubbing) 6.dp else 2.5.dp,
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 460f),
@@ -1043,9 +1087,12 @@ private fun InteractiveTimelineScrubber(
             .pointerInput(duration > 0.5) {
                 if (latestDuration <= 0.5) return@pointerInput
                 var lastBucket = -1
+                var previousX = 0f
                 detectHorizontalDragGestures(
                     onDragStart = { startOffset ->
                         scrubbing = true
+                        previousX = startOffset.x
+                        fine = false
                         scrubFraction = (startOffset.x / barWidthPx).coerceIn(0f, 1f)
                         lastBucket = (scrubFraction * 40f).toInt()
                         SubJumpHaptics.tick(view)
@@ -1054,14 +1101,19 @@ private fun InteractiveTimelineScrubber(
                         val target = latestDuration * scrubFraction
                         scrubbing = false
                         SubJumpHaptics.playImpact(view)
-                        latestOnSeek(target)
+                        val index = latestCues.binarySearch { it.start.compareTo(target) }
+                        val cue = latestCues.getOrNull(if (index < 0) -index - 2 else index)
+                        latestOnSeek(if (cue != null && target < cue.end) cue.start + 0.01 else target)
                     },
                     onDragCancel = {
                         scrubbing = false
                     },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
-                        scrubFraction = (change.position.x / barWidthPx).coerceIn(0f, 1f)
+                        fine = change.position.y < -40.dp.toPx()
+                        val dx = change.position.x - previousX
+                        previousX = change.position.x
+                        scrubFraction = (scrubFraction + dx / barWidthPx * (if (fine) 0.15f else 1f)).coerceIn(0f, 1f)
                         val bucket = (scrubFraction * 40f).toInt()
                         if (bucket != lastBucket) {
                             lastBucket = bucket
@@ -1084,7 +1136,11 @@ private fun InteractiveTimelineScrubber(
                     .fillMaxWidth()
                     .fillMaxHeight()
                     .graphicsLayer {
-                        scaleX = displayFraction
+                        scaleX = when {
+                            scrubbing -> scrubFraction
+                            duration > 0.5 -> (currentTime / duration).toFloat().coerceIn(0f, 1f)
+                            else -> 0f
+                        }
                         transformOrigin = TransformOrigin(0f, 0.5f)
                     }
                     .background(SubJumpStyle.AccentGradient),
@@ -1094,7 +1150,7 @@ private fun InteractiveTimelineScrubber(
         // Playhead thumb dot when scrubbing
         if (scrubbing && duration > 0.5) {
             val thumbSizePx = with(density) { 12.dp.roundToPx() }
-            val xPx = (barWidthPx * displayFraction).roundToInt() - thumbSizePx / 2
+            val xPx = (barWidthPx * scrubFraction).roundToInt() - thumbSizePx / 2
             Box(
                 modifier = Modifier
                     .offset { IntOffset(xPx.coerceIn(0, (barWidthPx - thumbSizePx).roundToInt().coerceAtLeast(0)), 0) }
@@ -1107,11 +1163,11 @@ private fun InteractiveTimelineScrubber(
 
         // Floating scrub time tooltip pill rendered in a Popup window above SurfaceView (never clipped/occluded)
         if (scrubbing && duration > 0.5) {
-            val pillWidthPx = with(density) { 128.dp.toPx() }
-            val pillX = (barWidthPx * displayFraction - pillWidthPx * 0.5f)
+            val pillWidthPx = with(density) { 286.dp.toPx() }
+            val pillX = (barWidthPx * scrubFraction - pillWidthPx * 0.5f)
                 .coerceIn(8f, (barWidthPx - pillWidthPx - 8f).coerceAtLeast(8f))
                 .roundToInt()
-            val pillOffsetY = with(density) { (-42).dp.roundToPx() }
+            val pillOffsetY = with(density) { (-90).dp.roundToPx() }
             Popup(
                 alignment = Alignment.TopStart,
                 offset = IntOffset(pillX, pillOffsetY),
@@ -1124,14 +1180,15 @@ private fun InteractiveTimelineScrubber(
                     shadowElevation = 14.dp,
                 ) {
                     Text(
-                        text = "${formatTimestamp(duration * scrubFraction)} / ${formatTimestamp(duration)}",
+                        text = (if (fine) "精细定位  " else "") + formatTimestamp(duration * scrubFraction) +
+                            " / " + formatTimestamp(duration) + "\n" + preview(duration * scrubFraction)?.takeIf { duration * scrubFraction < it.end }?.text.orEmpty(),
                         color = SubJumpColors.TextPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         style = TabularNumTextStyle,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        maxLines = 3,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.width(286.dp).padding(horizontal = 16.dp, vertical = 8.dp),
                     )
                 }
             }
@@ -1244,14 +1301,8 @@ private fun SpringPlayPauseButton(
                     },
                 ),
         ) {
-            AnimatedContent(
-                targetState = paused,
-                transitionSpec = {
-                    (fadeIn(tween(120)) + scaleIn(initialScale = 0.78f, animationSpec = SubJumpMotion.SnappyPop))
-                        .togetherWith(fadeOut(tween(90)) + scaleOut(targetScale = 0.84f))
-                },
-                label = "play_pause_morph",
-            ) { isPaused ->
+            val shape = animateFloatAsState(if (paused) 1f else 0f, tween(if (SubJumpMotion.isMinimal) 0 else 175))
+            Box {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1259,14 +1310,27 @@ private fun SpringPlayPauseButton(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                 ) {
-                    Icon(
-                        imageVector = if (isPaused) SubJumpIcons.Play else SubJumpIcons.Pause,
-                        contentDescription = if (isPaused) "播放" else "暂停",
-                        tint = SubJumpColors.AccentOn,
-                        modifier = Modifier.size(16.5.dp),
-                    )
+                    val ink = SubJumpColors.AccentOn
+                    Canvas(Modifier.size(17.dp)) {
+                        val t = shape.value
+                        fun edge(start: Float, end: Float) {
+                            val path = androidx.compose.ui.graphics.Path()
+                            for ((i, xy) in listOf(start to false, end to false, end to true, start to true).withIndex()) {
+                                val x = xy.first
+                                val u = if (start == 0f) x / 0.36f * 0.5f else 0.5f + (x - 0.64f) / 0.36f * 0.5f
+                                val px = (x + (u - x) * t) * size.width
+                                val y = u * t * 0.5f
+                                val py = (if (xy.second) 1f - y else y) * size.height
+                                if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                            }
+                            path.close()
+                            drawPath(path, ink)
+                        }
+                        edge(0f, 0.36f)
+                        edge(0.64f, 1f)
+                    }
                     Text(
-                        text = if (isPaused) "播放" else "暂停",
+                        text = if (paused) "播放" else "暂停",
                         color = SubJumpColors.AccentOn,
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -1289,6 +1353,8 @@ private fun DockButton(
     fixedWidth: Dp? = null,
     kick: DockIconKick = DockIconKick.NONE,
     strongHaptic: Boolean = false,
+    onHold: ((Boolean) -> Unit)? = null,
+    replayRate: Float = 1f,
     onClick: () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -1309,8 +1375,45 @@ private fun DockButton(
 
     val sizeMod = if (fixedWidth != null && !compactIconOnly && badge == null) {
         Modifier.width(fixedWidth)
+    } else if (compactIconOnly && badge == null) {
+        Modifier.width(38.dp)
     } else {
         Modifier
+    }
+
+    var slow by remember { mutableStateOf(false) }
+    val activate: () -> Unit = {
+        if (strongHaptic) SubJumpHaptics.playImpact(view) else SubJumpHaptics.tick(view)
+        if (kick != DockIconKick.NONE && !SubJumpMotion.isMinimal) {
+            scope.launch {
+                when (kick) {
+                    DockIconKick.NUDGE_LEFT -> {
+                        iconAnim.snapTo(-1f)
+                        iconAnim.animateTo(0f, SubJumpMotion.SnappyPop)
+                    }
+                    DockIconKick.NUDGE_RIGHT -> {
+                        iconAnim.snapTo(1f)
+                        iconAnim.animateTo(0f, SubJumpMotion.SnappyPop)
+                    }
+                    DockIconKick.SPIN_CCW -> {
+                        iconAnim.snapTo(0f)
+                        iconAnim.animateTo(-360f, SubJumpMotion.JuicyHero)
+                        iconAnim.snapTo(0f)
+                    }
+                    DockIconKick.SPIN_HALF -> {
+                        iconAnim.snapTo(0f)
+                        iconAnim.animateTo(180f, SubJumpMotion.SnappyPop)
+                        iconAnim.snapTo(0f)
+                    }
+                    DockIconKick.POP -> {
+                        iconAnim.snapTo(1f)
+                        iconAnim.animateTo(0f, SubJumpMotion.SnappyPop)
+                    }
+                    DockIconKick.NONE -> Unit
+                }
+            }
+        }
+        onClick()
     }
 
     Box(
@@ -1320,47 +1423,27 @@ private fun DockButton(
             scaleY = s
         }
     ) {
+        if (slow) {
+            LaunchedEffect(Unit) {
+                if (!SubJumpMotion.isMinimal) while (true) {
+                    iconAnim.snapTo(0f)
+                    iconAnim.animateTo(-360f, tween(1450, easing = androidx.compose.animation.core.LinearEasing))
+                }
+            }
+        } else if (onHold != null) LaunchedEffect(Unit) { iconAnim.snapTo(0f) }
         Surface(
             shape = RoundedCornerShape(10.dp),
             color = bg,
             border = BorderStroke(1.dp, borderColor),
-            modifier = sizeMod.clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = {
-                    if (strongHaptic) SubJumpHaptics.playImpact(view) else SubJumpHaptics.tick(view)
-                    if (kick != DockIconKick.NONE && !SubJumpMotion.isMinimal) {
-                        scope.launch {
-                            when (kick) {
-                                DockIconKick.NUDGE_LEFT -> {
-                                    iconAnim.snapTo(-1f)
-                                    iconAnim.animateTo(0f, SubJumpMotion.SnappyPop)
-                                }
-                                DockIconKick.NUDGE_RIGHT -> {
-                                    iconAnim.snapTo(1f)
-                                    iconAnim.animateTo(0f, SubJumpMotion.SnappyPop)
-                                }
-                                DockIconKick.SPIN_CCW -> {
-                                    iconAnim.snapTo(0f)
-                                    iconAnim.animateTo(-360f, SubJumpMotion.JuicyHero)
-                                    iconAnim.snapTo(0f)
-                                }
-                                DockIconKick.SPIN_HALF -> {
-                                    iconAnim.snapTo(0f)
-                                    iconAnim.animateTo(180f, SubJumpMotion.SnappyPop)
-                                    iconAnim.snapTo(0f)
-                                }
-                                DockIconKick.POP -> {
-                                    iconAnim.snapTo(1f)
-                                    iconAnim.animateTo(0f, SubJumpMotion.SnappyPop)
-                                }
-                                DockIconKick.NONE -> Unit
-                            }
-                        }
-                    }
-                    onClick()
-                },
-            ),
+            modifier = sizeMod
+                .then(if (strongHaptic) Modifier.height(46.dp) else Modifier.height(38.dp))
+                .then(if (onHold != null) {
+                    Modifier.replayGestures(activate) { slow = it; onHold(it) }
+                } else Modifier.clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = activate,
+                )),
         ) {
             Row(
                 modifier = if (fixedWidth != null && !compactIconOnly && badge == null) {
@@ -1399,7 +1482,7 @@ private fun DockButton(
                 )
                 if (!compactIconOnly) {
                     Text(
-                        text = label,
+                        text = if (slow) formatSpeedRate(replayRate) else label,
                         color = fg,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
@@ -1425,4 +1508,38 @@ private fun DockButton(
             }
         }
     }
+}
+
+// Keep the gesture alive across playback rate and loop state changes.
+@Composable
+private fun Modifier.replayGestures(replay: () -> Unit, hold: (Boolean) -> Unit): Modifier {
+    var touching by remember { mutableStateOf(false) }
+    val scale = animateFloatAsState(if (touching) 0.94f else 1f, tween(if (touching) 80 else 175))
+    val latestReplay by rememberUpdatedState(replay)
+    val latestHold by rememberUpdatedState(hold)
+    val view = LocalView.current
+    return graphicsLayer { scaleX = scale.value; scaleY = scale.value }.semantics { onClick("重播，按住慢速循环") { latestReplay(); true } }
+        .pointerInput(Unit) {
+            var holding = false
+            detectTapGestures(
+                onTap = { latestReplay() },
+                onLongPress = {
+                    holding = true
+                    SubJumpHaptics.playImpact(view)
+                    latestHold(true)
+                },
+                onPress = {
+                    touching = true
+                    try {
+                        tryAwaitRelease()
+                    } finally {
+                        touching = false
+                        if (holding) {
+                            holding = false
+                            latestHold(false)
+                        }
+                    }
+                },
+            )
+        }
 }

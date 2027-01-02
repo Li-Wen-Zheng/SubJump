@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "SubJump Tablet Bridge",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "description": "Built-in YouTube subtitle and player bridge for SubJump Tablet",
   "browser_specific_settings": {
     "gecko": {

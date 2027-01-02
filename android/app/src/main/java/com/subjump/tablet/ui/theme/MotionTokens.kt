@@ -19,14 +19,12 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -41,12 +39,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -85,16 +86,16 @@ object SubJumpMotion {
     val BouncyPress: SpringSpec<Float>
         get() = when (profile) {
             MotionProfile.RICH -> spring(
-                dampingRatio = (spec.pressDamping * 0.62f).coerceIn(0.54f, 0.68f),
-                stiffness = spec.pressStiffness.coerceIn(500f, 700f),
+                dampingRatio = (spec.pressDamping * 0.88f).coerceIn(0.72f, 0.85f),
+                stiffness = spec.pressStiffness.coerceIn(720f, 950f),
             )
             MotionProfile.BALANCED -> spring(
                 dampingRatio = 0.84f,
-                stiffness = 540f,
+                stiffness = 820f,
             )
             MotionProfile.MINIMAL -> spring(
                 dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = 900f,
+                stiffness = 1600f,
             )
         }
 
@@ -145,7 +146,7 @@ object SubJumpMotion {
             )
             MotionProfile.MINIMAL -> spring(
                 dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = 900f,
+                stiffness = 1600f,
             )
         }
 
@@ -162,7 +163,7 @@ object SubJumpMotion {
             )
             MotionProfile.MINIMAL -> spring(
                 dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = 900f,
+                stiffness = 1600f,
             )
         }
 
@@ -379,9 +380,9 @@ fun BouncySurface(
 }
 
 /**
- * Zero-Relayout 120Hz Spring Sliding Pill Segmented Control:
- * Uses `graphicsLayer { translationX = ... }` + subtle velocity-aware elastic stretch so sliding
- * between options causes ZERO Compose Measure/Layout passes per frame!
+ * Zero-Subcomposition, Zero-Relayout 120Hz Spring Sliding Pill Segmented Control:
+ * Draws the sliding indicator pill directly inside `Modifier.drawBehind` (Draw phase only —
+ * NO `BoxWithConstraints` subcomposition and ZERO Measure/Layout passes per frame!).
  */
 @Composable
 fun <T> SubJumpSegmentedControl(
@@ -398,54 +399,65 @@ fun <T> SubJumpSegmentedControl(
 ) {
     if (options.isEmpty()) return
     val view = LocalView.current
-    val density = LocalDensity.current
     val selectedIndex = options.indexOf(selectedOption).coerceAtLeast(0)
     val resolvedCorner = cornerRadius ?: SubJumpStyle.ControlCorner
     val trackShape = RoundedCornerShape(resolvedCorner)
-    val pillShape = RoundedCornerShape((resolvedCorner - 2.dp).coerceAtLeast(6.dp))
+    val pillCornerDp = (resolvedCorner - 2.dp).coerceAtLeast(6.dp)
+    val accentBrush = SubJumpStyle.AccentGradient
+    val neutralFill = SubJumpColors.SurfaceHighlight
+    val neutralBorder = SubJumpColors.BorderStrong
 
-    BoxWithConstraints(
+    val animatedIndexState = animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = SubJumpMotion.SlidePillFloat,
+        label = "seg_pill_idx",
+    )
+
+    Box(
         modifier = modifier
             .height(height)
             .clip(trackShape)
             .background(SubJumpColors.Canvas)
             .border(1.dp, SubJumpColors.Border, trackShape)
-            .padding(3.dp),
-    ) {
-        val segmentWidth = maxWidth / options.size
-        val segmentWidthPx = with(density) { segmentWidth.toPx() }
-        val animatedIndexState = animateFloatAsState(
-            targetValue = selectedIndex.toFloat(),
-            animationSpec = SubJumpMotion.SlidePillFloat,
-            label = "seg_pill_idx",
-        )
+            .padding(3.dp)
+            .drawBehind {
+                val count = options.size.coerceAtLeast(1)
+                val segW = size.width / count
+                val idxVal = animatedIndexState.value
+                val fracDist = if (SubJumpMotion.isRich) abs(idxVal - selectedIndex.toFloat()).coerceAtMost(1f) else 0f
+                val extraW = segW * (fracDist * 0.055f)
+                val insetY = size.height * (fracDist * 0.025f)
+                val pillLeft = (idxVal * segW - extraW * 0.5f).coerceIn(0f, (size.width - segW).coerceAtLeast(0f))
+                val pillW = (segW + extraW).coerceAtMost(size.width - pillLeft)
+                val pillH = (size.height - insetY * 2f).coerceAtLeast(1f)
+                val corner = CornerRadius(pillCornerDp.toPx(), pillCornerDp.toPx())
 
-        // GPU-only sliding indicator pill with subtle elastic horizontal stretch while in flight
-        Box(
-            modifier = Modifier
-                .width(segmentWidth)
-                .fillMaxHeight()
-                .graphicsLayer {
-                    val idxVal = animatedIndexState.value
-                    translationX = idxVal * segmentWidthPx
-                    if (SubJumpMotion.isRich) {
-                        val fracDist = abs(idxVal - selectedIndex.toFloat()).coerceAtMost(1f)
-                        scaleX = 1f + fracDist * 0.055f
-                        scaleY = 1f - fracDist * 0.03f
-                    }
+                if (useAccentPill) {
+                    drawRoundRect(
+                        brush = accentBrush,
+                        topLeft = Offset(pillLeft, insetY),
+                        size = Size(pillW, pillH),
+                        cornerRadius = corner,
+                    )
+                } else {
+                    drawRoundRect(
+                        color = neutralFill,
+                        topLeft = Offset(pillLeft, insetY),
+                        size = Size(pillW, pillH),
+                        cornerRadius = corner,
+                    )
+                    val strokePx = 1.dp.toPx()
+                    val half = strokePx * 0.5f
+                    drawRoundRect(
+                        color = neutralBorder,
+                        topLeft = Offset(pillLeft + half, insetY + half),
+                        size = Size((pillW - strokePx).coerceAtLeast(0f), (pillH - strokePx).coerceAtLeast(0f)),
+                        cornerRadius = corner,
+                        style = Stroke(width = strokePx),
+                    )
                 }
-                .clip(pillShape)
-                .then(
-                    if (useAccentPill) {
-                        Modifier.background(SubJumpStyle.AccentGradient)
-                    } else {
-                        Modifier
-                            .background(SubJumpColors.SurfaceHighlight)
-                            .border(1.dp, SubJumpColors.BorderStrong, pillShape)
-                    }
-                ),
-        )
-
+            },
+    ) {
         Row(modifier = Modifier.fillMaxSize()) {
             options.forEachIndexed { idx, item ->
                 val isSelected = idx == selectedIndex
@@ -456,15 +468,11 @@ fun <T> SubJumpSegmentedControl(
                     animationSpec = SubJumpMotion.BouncyPress,
                     label = "seg_item_scale",
                 )
-                val fg by animateColorAsState(
-                    targetValue = when {
-                        isSelected && useAccentPill -> SubJumpColors.AccentOn
-                        isSelected -> SubJumpColors.TextPrimary
-                        else -> SubJumpColors.TextSecondary
-                    },
-                    animationSpec = SubJumpMotion.ColorSpring,
-                    label = "seg_item_fg",
-                )
+                val fg = when {
+                    isSelected && useAccentPill -> SubJumpColors.AccentOn
+                    isSelected -> SubJumpColors.TextPrimary
+                    else -> SubJumpColors.TextSecondary
+                }
                 val itemIcon = icon?.invoke(item)
 
                 Box(

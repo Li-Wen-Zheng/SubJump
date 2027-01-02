@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Exclude settings file containing API key credentials from Auto Backup -->
+    <exclude domain="sharedpref" path="subjump_tablet_settings.xml" />
+</full-backup-content>

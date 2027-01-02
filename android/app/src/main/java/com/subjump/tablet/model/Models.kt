@@ -79,6 +79,22 @@ enum class ScrollMotionMode(
     }
 }
 
+/** Velocity / easing curve preset when auto-scrolling to the next subtitle cue. */
+enum class ScrollEasingStyle(
+    val code: String,
+    val labelZh: String,
+    val descriptionZh: String,
+) {
+    SILK_GLIDE("silk_glide", "柔云漫滑", "超长缓冲慢速漂移 + 柔和光晕渐隐，静谧沉浸不晃眼（默认）"),
+    SPRING_ELASTIC("spring_elastic", "灵动回弹", "真实物理弹簧微过冲与轻回弹，切句 Q 弹有生命力"),
+    CRISP_SNAP("crisp_snap", "干脆利落", "极短耗时零拖尾瞬时切句，适合高倍速或快语速刷片");
+
+    companion object {
+        fun fromCode(code: String?): ScrollEasingStyle =
+            entries.firstOrNull { it.code == code } ?: SILK_GLIDE
+    }
+}
+
 /** Three-tier smart subtitle segmentation mode. */
 enum class SentenceMergeMode(
     val code: String,
@@ -212,10 +228,36 @@ data class PlaybackState(
     val isAd: Boolean = false,
     val loopCue: Boolean = false,
     val loopCueIndex: Int = -1,
+    val loopCueEndIndex: Int = -1,
     val autoPause: Boolean = false,
     val studyMode: Boolean = true,
     val showVideoOverlay: Boolean = true,
     val showTranslations: Boolean = true,
+) {
+    val effectiveLoopEndIndex: Int
+        get() = if (loopCueEndIndex >= loopCueIndex) loopCueEndIndex else loopCueIndex
+
+    val hasLoopRange: Boolean
+        get() = loopCue && loopCueIndex >= 0 && effectiveLoopEndIndex > loopCueIndex
+}
+
+enum class ShadowingPhase {
+    IDLE,
+    RECORDING,
+    PLAYING_ORIGINAL,
+    PLAYING_RECORDING,
+}
+
+data class ShadowingState(
+    val panelOpen: Boolean = false,
+    val phase: ShadowingPhase = ShadowingPhase.IDLE,
+    val startCueIndex: Int = -1,
+    val endCueIndex: Int = -1,
+    val recordingDurationMs: Long = 0L,
+    val amplitude: Float = 0f,
+    val hasRecording: Boolean = false,
+    val recordedRangeKey: String = "",
+    val error: String? = null,
 )
 
 enum class SubtitleLoadStatus {
@@ -314,6 +356,7 @@ data class AppSettings(
     val overlayBackdrop: OverlayBackdropStyle = OverlayBackdropStyle.FROSTED,
     val blurOverlayTranslation: Boolean = false,
     val scrollMotionMode: ScrollMotionMode = ScrollMotionMode.SPRING,
+    val scrollEasingStyle: ScrollEasingStyle = ScrollEasingStyle.SILK_GLIDE,
     val dimInactiveCues: Boolean = true,
     val phraseUnderlineEnabled: Boolean = true,
     val sentenceMergeMode: SentenceMergeMode = SentenceMergeMode.BALANCED,

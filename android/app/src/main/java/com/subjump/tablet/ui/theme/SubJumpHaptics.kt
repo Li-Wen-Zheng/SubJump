@@ -131,8 +131,8 @@ object SubJumpHaptics {
     }
 
     private fun vibrateHardware(context: Context, profile: HapticProfile): Boolean {
+        if (!hasHardwareVibrator(context)) return false
         val vibrator = resolveVibrator(context) ?: return false
-        if (!vibrator.hasVibrator()) return false
         return runCatching {
             val effect = buildVibrationEffect(vibrator, profile)
             if (effect != null) {

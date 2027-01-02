@@ -1,3 +1,4 @@
+import { createHomeFeed } from './homeFeed';
 import {
   AutoPause,
   CueIndex,
@@ -54,7 +55,7 @@ interface SubJumpAndroidApi {
   nextCue(): void;
   replayCue(): void;
   setPlaybackRate(rate: number): void;
-  setLoopCue(enabled: boolean, cueIndex?: number): void;
+  setLoopCue(enabled: boolean, cueIndex?: number, endCueIndex?: number): void;
   setAutoPause(enabled: boolean): void;
   setStudyMode(enabled: boolean): void;
   setShowWebHeader(show: boolean): void;
@@ -97,6 +98,9 @@ interface SubJumpAndroidApi {
   navigateHome(): void;
   navigatePath(path: string): void;
   navigateWatch(videoId: string, startSec?: number): void;
+  refreshHomeFeed(): void;
+  selectHomeChip(index: number, generation: number): void;
+  loadMoreHomeFeed(known: string[], generation: number): void;
   forceResize(): void;
   syncState(): void;
 }
@@ -145,6 +149,7 @@ declare global {
   let overlayMotionEasing = 'cubic-bezier(0.22, 1, 0.36, 1)';
   let loopCue = false;
   let loopCueIndex = -1;
+  let loopCueEndIndex = -1;
   let translationMap = new Map<number, string>();
 
   // In-player overlay DOM refs (matching desktop extension Overlay.tsx)
@@ -187,6 +192,7 @@ declare global {
   let lastPassedWordCount = 0;
   let lastSentSecond = -1;
   let lastSentTimeMs = 0;
+  const homeFeed = createHomeFeed(isYouTubeHomePath, clickElementLikeUser, emit);
   let hotPlayerSelectors: string[] = ['#movie_player', '.html5-video-player'];
   let hotVideoSelectors: string[] = [
     '#movie_player video.html5-main-video',
@@ -344,6 +350,7 @@ declare global {
     lastOverlayCueIdx = -1;
     lastOverlayZh = '';
     loopCueIndex = -1;
+    loopCueEndIndex = -1;
     const video = getVideo();
     if (video) {
       autoPause.onSeek(cueIndex, video.currentTime);
@@ -978,30 +985,30 @@ declare global {
       ytd-guide-renderer #footer {
         display: none !important;
       }
-      /* Hold-to-2x speed pill at top-center of video surface */
+      /* Keep hold feedback away from both subtitle rows */
       #subjump-speed-pill {
         position: absolute !important;
-        left: 50% !important;
-        top: 22px !important;
-        transform: translate3d(-50%, -6px, 0) scale(0.92) !important;
-        padding: 7px 16px !important;
+        right: 10px !important;
+        top: 10px !important;
+        transform: translate3d(0, -6px, 0) scale(0.92) !important;
+        padding: 4px 9px !important;
         border-radius: 999px !important;
         background: rgba(9, 9, 11, 0.86) !important;
         border: 1px solid rgba(255, 255, 255, 0.22) !important;
         color: #fafafa !important;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
-        font-size: 13px !important;
+        font-size: 12px !important;
         font-weight: 600 !important;
         letter-spacing: 0.2px !important;
         pointer-events: none !important;
         z-index: 70 !important;
         opacity: 0 !important;
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48) !important;
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.48) !important;
         transition: opacity 140ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1) !important;
       }
       #subjump-speed-pill.is-visible {
         opacity: 1 !important;
-        transform: translate3d(-50%, 0, 0) scale(1) !important;
+        transform: translate3d(0, 0, 0) scale(1) !important;
       }
       /* Minimalist centered Play/Pause feedback badge on double-tap */
       #subjump-tap-feedback {
@@ -1166,6 +1173,13 @@ declare global {
       html.subjump-study-mode #movie_player .ytp-bezel-text-wrapper,
       html.subjump-study-mode #movie_player .ytp-doubletap-ui-legacy,
       html.subjump-study-mode #movie_player .ytp-doubletap-ui {
+        display: none !important;
+      }
+      /* The dock owns playback in the split layout. Retain volume, settings and fullscreen. */
+      html.subjump-study-mode:not(:fullscreen) #movie_player:not(.ytp-fullscreen) :is(
+        .ytp-play-button, .ytp-large-play-button, .ytp-play-button-overlay,
+        .ytp-touch-response, .ytp-speedmaster-overlay, .ytp-speedmaster-user-edu
+      ) {
         display: none !important;
       }
       html.subjump-study-mode #movie_player .ytp-chrome-bottom {
@@ -1751,6 +1765,10 @@ declare global {
   }
 
   function getVideo(): HTMLVideoElement | null {
+    if (isWatchPage) {
+      const primary = document.querySelector<HTMLVideoElement>('#movie_player video.html5-main-video');
+      if (primary) return primary;
+    }
     if (boundVideo && boundVideo.isConnected) return boundVideo;
     for (const sel of hotVideoSelectors) {
       try {
@@ -2184,7 +2202,7 @@ declare global {
     if (!video) return;
     const rawTime = Number.isFinite(video.currentTime) ? video.currentTime : 0;
     const duration = Number.isFinite(video.duration) ? video.duration : 0;
-    const paused = video.paused;
+    const paused = video.paused || video.ended;
     const rate = video.playbackRate || 1;
     const ad = isAdPlaying();
 
@@ -2202,13 +2220,18 @@ declare global {
 
     if (!paused && !ad && !guard && cueIndex.length > 0) {
       if (loopCue) {
-        const targetIdx =
+        const startIdx =
           loopCueIndex >= 0 && loopCueIndex < cueIndex.length
             ? loopCueIndex
             : cueIndex.activeOrLastIndex(time);
-        const targetCue = targetIdx >= 0 ? cueIndex.at(targetIdx) : undefined;
-        if (targetCue && time >= targetCue.end - 0.04) {
-          video.currentTime = safeCueSeekTarget(targetCue);
+        const endIdx =
+          loopCueEndIndex >= startIdx && loopCueEndIndex < cueIndex.length
+            ? loopCueEndIndex
+            : startIdx;
+        const startCue = startIdx >= 0 ? cueIndex.at(startIdx) : undefined;
+        const endCue = endIdx >= 0 ? cueIndex.at(endIdx) : startCue;
+        if (startCue && endCue && time >= endCue.end - 0.04) {
+          video.currentTime = safeCueSeekTarget(startCue);
           return;
         }
       } else if (autoPause.tick(time)) {
@@ -2225,14 +2248,16 @@ declare global {
           : -1;
     const activeCue = activeIdx >= 0 ? cueIndex.at(activeIdx) : undefined;
     const wp = wordProgressAt(activeCue, time);
-    updatePlayerOverlay(activeIdx, wp.activeIndex, wp.passedCount, ad);
-
     const wholeSecond = Math.floor(time);
     const wordChanged =
       activeIdx !== lastActiveCueIndex ||
       wp.activeIndex !== lastActiveWordIndex ||
       wp.passedCount !== lastPassedWordCount;
 
+    // Overlay config, translations and resize events also update the overlay directly.
+    if (force || wordChanged || ad !== lastSentAd || wholeSecond !== lastSentSecond) {
+      updatePlayerOverlay(activeIdx, wp.activeIndex, wp.passedCount, ad);
+    }
     const metaChanged =
       force ||
       activeIdx !== lastActiveCueIndex ||
@@ -2338,8 +2363,7 @@ declare global {
       pill.id = 'subjump-speed-pill';
       player.appendChild(pill);
     }
-    const label = Number.isInteger(rate) ? `${rate}.0x` : `${rate}x`;
-    pill.textContent = `» ${label} 倍速播放`;
+    pill.textContent = String(rate) + '×';
     pill.classList.add('is-visible');
   }
 
@@ -2363,7 +2387,7 @@ declare global {
   function isYouTubeHomePath(): boolean {
     try {
       const u = new URL(location.href);
-      return u.hostname.endsWith('youtube.com') && u.pathname === '/' && !u.search;
+      return u.hostname.endsWith('youtube.com') && u.pathname === '/';
     } catch {
       return false;
     }
@@ -2418,9 +2442,8 @@ declare global {
       lastVideoTapAt = 0;
       const video = getVideo();
       if (video) {
-        const willPause = !video.paused;
         window.__SUBJUMP_ANDROID__?.togglePlay();
-        showTapFeedback(willPause);
+        if (!studyMode || document.fullscreenElement) showTapFeedback(video.paused);
       }
     } else {
       lastVideoTapAt = now;
@@ -2794,11 +2817,44 @@ declare global {
     );
   }
 
+  let readyFor: string | null = null;
+  function reportFrameReady(video: HTMLVideoElement): void {
+    const id = currentVideoId;
+    if (!isWatchPage || !id || readyFor === id || video !== getVideo() ||
+        !video.isConnected || !video.videoWidth || video.readyState < 2 || video.seeking) return;
+    const player = getPlayer();
+    if (!player?.contains(video)) return;
+    const actual = player.getVideoData?.()?.video_id;
+    if (actual && actual !== id && !isAdPlaying()) return;
+    readyFor = id;
+    window.requestAnimationFrame(() => {
+      if (currentVideoId !== id || !isWatchPage) return;
+      if (video !== getVideo() || video.readyState < 2) {
+        readyFor = null;
+        return;
+      }
+      pushPlaybackState(true);
+      emit('watchReady', { videoId: id });
+    });
+  }
+
   function bindVideoElement(): void {
     installPlayerGestures();
     const video = getVideo();
-    if (!video || video === boundVideo) return;
+    if (!video) return;
+    if (video === boundVideo) {
+      reportFrameReady(video);
+      return;
+    }
     boundVideo = video;
+    for (const event of ['loadeddata', 'playing', 'canplay', 'seeked', 'ended', 'emptied']) {
+      video.addEventListener(event, () => {
+        if (!isWatchPage || getVideo() !== video) return;
+        reportFrameReady(video);
+        pushPlaybackState(true);
+        syncRafLoop();
+      });
+    }
 
     video.addEventListener('play', () => {
       autoPause.onPlay(cueIndex, video.currentTime);
@@ -2826,7 +2882,8 @@ declare global {
     });
     if (isWatchPage) {
       if (studyMode) markPlayerAncestors();
-      window.requestAnimationFrame(() => emit('watchReady', {}));
+      reportFrameReady(video);
+      pushPlaybackState(true);
     }
     syncRafLoop();
   }
@@ -2854,6 +2911,7 @@ declare global {
     const wasWatch = isWatchPage;
     currentUrl = href;
     isWatchPage = watch;
+    if (!isYouTubeHomePath()) homeFeed.reset();
     if (isYouTubeHomePath()) {
       homeBackDepth = 0;
     }
@@ -2929,9 +2987,9 @@ declare global {
         videoId,
         title: currentTitle,
       });
-      if (getVideo()) {
-        window.requestAnimationFrame(() => emit('watchReady', {}));
-      }
+      readyFor = null;
+      bindVideoElement();
+      pushPlaybackState(true);
       void loadVideoSubtitles(videoId);
     } else {
       emit('pageState', {
@@ -3001,7 +3059,7 @@ declare global {
       const video = getVideo();
       if (!video) return;
       if (video.paused) {
-        void video.play().catch(() => {});
+        void video.play().catch(() => pushPlaybackState(true));
       } else {
         video.pause();
       }
@@ -3012,7 +3070,7 @@ declare global {
       const video = getVideo();
       if (!video) return;
       if (video.paused) {
-        void video.play().catch(() => {});
+        void video.play().catch(() => pushPlaybackState(true));
       }
       pushPlaybackState(true);
       syncRafLoop();
@@ -3049,19 +3107,31 @@ declare global {
       autoPause.onRateChange(cueIndex, video.currentTime);
       pushPlaybackState(true);
     },
-    setLoopCue(enabled: boolean, cueIdx = -1) {
+    setLoopCue(enabled: boolean, cueIdx = -1, endCueIdx = -1) {
       loopCue = Boolean(enabled);
       if (!loopCue) {
         loopCueIndex = -1;
+        loopCueEndIndex = -1;
         return;
       }
-      if (cueIdx >= 0 && cueIdx < cueIndex.length) {
-        loopCueIndex = cueIdx;
-      } else {
+      let start = cueIdx;
+      if (!(start >= 0 && start < cueIndex.length)) {
         const video = getVideo();
-        loopCueIndex =
-          video && cueIndex.length > 0 ? cueIndex.activeOrLastIndex(video.currentTime) : -1;
+        start = video && cueIndex.length > 0 ? cueIndex.activeOrLastIndex(video.currentTime) : -1;
       }
+      if (start < 0) {
+        loopCueIndex = -1;
+        loopCueEndIndex = -1;
+        return;
+      }
+      let end = endCueIdx >= 0 && endCueIdx < cueIndex.length ? endCueIdx : start;
+      if (end < start) {
+        const tmp = start;
+        start = end;
+        end = tmp;
+      }
+      loopCueIndex = start;
+      loopCueEndIndex = end;
     },
     setAutoPause(enabled: boolean) {
       const video = getVideo();
@@ -3215,6 +3285,7 @@ declare global {
         autoPause.reset();
         loopCue = false;
         loopCueIndex = -1;
+        loopCueEndIndex = -1;
         syncRafLoop();
         applyDomClasses();
         emit('pageState', {
@@ -3325,6 +3396,7 @@ declare global {
         autoPause.reset();
         loopCue = false;
         loopCueIndex = -1;
+        loopCueEndIndex = -1;
         syncRafLoop();
         applyDomClasses();
       }
@@ -3450,6 +3522,17 @@ declare global {
       }
       emit('fallbackLoadUrl', { url: fullUrl });
     },
+    refreshHomeFeed() {
+      homeFeed.reset();
+      if (isYouTubeHomePath()) window.location.reload();
+      else window.location.href = 'https://www.youtube.com/';
+    },
+    selectHomeChip(index, generation) {
+      homeFeed.select(index, generation);
+    },
+    loadMoreHomeFeed(known, generation) {
+      homeFeed.more(known, generation);
+    },
     forceResize() {
       try {
         if (studyMode && isWatchPage) {
@@ -3544,7 +3627,7 @@ declare global {
         api.setPlaybackRate(Number(cmd.rate ?? 1));
         break;
       case 'setLoopCue':
-        api.setLoopCue(Boolean(cmd.enabled), Number(cmd.cueIndex ?? -1));
+        api.setLoopCue(Boolean(cmd.enabled), Number(cmd.cueIndex ?? -1), Number(cmd.endCueIndex ?? -1));
         break;
       case 'setAutoPause':
         api.setAutoPause(Boolean(cmd.enabled));
@@ -3621,6 +3704,15 @@ declare global {
         break;
       case 'navigateWatch':
         api.navigateWatch(String(cmd.videoId ?? ''), Number(cmd.sec ?? 0));
+        break;
+      case 'refreshHomeFeed':
+        api.refreshHomeFeed();
+        break;
+      case 'selectHomeChip':
+        api.selectHomeChip(Number(cmd.index), Number(cmd.generation));
+        break;
+      case 'loadMoreHomeFeed':
+        api.loadMoreHomeFeed(Array.isArray(cmd.known) ? cmd.known : [], Number(cmd.generation));
         break;
       case 'forceResize':
         api.forceResize();
@@ -3708,6 +3800,7 @@ declare global {
   window.setInterval(() => {
     if (document.hidden) return;
     bindVideoElement();
+    homeFeed.poll();
     if (studyMode && isWatchPage) {
       const p = getPlayer();
       if (p?.parentElement && p.parentElement.dataset.sjPlayerAncestor !== '1') {

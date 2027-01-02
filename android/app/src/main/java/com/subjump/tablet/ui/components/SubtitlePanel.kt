@@ -8,12 +8,15 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -88,6 +91,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
@@ -113,8 +117,10 @@ import com.subjump.tablet.model.AppColorTheme
 import com.subjump.tablet.model.AppSettings
 import com.subjump.tablet.model.MotionProfile
 import com.subjump.tablet.model.OverlayBackdropStyle
+import com.subjump.tablet.model.ScrollEasingStyle
 import com.subjump.tablet.model.ScrollMotionMode
 import com.subjump.tablet.model.SentenceMergeMode
+import com.subjump.tablet.model.ShadowingState
 import com.subjump.tablet.model.SubtitleCue
 import com.subjump.tablet.model.SubtitleLoadStatus
 import com.subjump.tablet.model.SubtitleTrack
@@ -146,6 +152,53 @@ private val WORD_EDGE_PUNCT = Regex("^[^\\p{L}\\p{N}']+|[^\\p{L}\\p{N}']+$")
 private val BOUNDARY_PUNCT = Regex("[.,;:!?()\\[\\]\"'—–/\\\\]")
 private val WHITESPACE_SPLIT = Regex("\\s+")
 private val PHRASE_DASH_EFFECT = PathEffect.dashPathEffect(floatArrayOf(6f, 4f), 0f)
+
+private val SILK_GLIDE_EASING = CubicBezierEasing(0.22f, 0.82f, 0.18f, 1.0f)
+private val CRISP_SNAP_EASING = CubicBezierEasing(0.10f, 0.92f, 0.22f, 1.0f)
+
+internal fun buildSubtitleScrollSpec(
+    delta: Float,
+    rate: Float,
+    style: ScrollEasingStyle,
+): AnimationSpec<Float> {
+    if (SubJumpMotion.isMinimal) {
+        return tween(durationMillis = 120, easing = CRISP_SNAP_EASING)
+    }
+    val rateScale = rate.coerceIn(0.8f, 1.8f)
+    return when (style) {
+        ScrollEasingStyle.SILK_GLIDE -> tween(
+            durationMillis = ((780f + abs(delta) * 0.56f) / rateScale).toInt().coerceIn(720, 1120),
+            easing = SILK_GLIDE_EASING,
+        )
+        ScrollEasingStyle.SPRING_ELASTIC -> spring(
+            dampingRatio = 0.56f,
+            stiffness = (145f * rateScale).coerceIn(115f, 260f),
+            visibilityThreshold = 0.35f,
+        )
+        ScrollEasingStyle.CRISP_SNAP -> tween(
+            durationMillis = ((145f + abs(delta) * 0.10f) / rateScale).toInt().coerceIn(130, 210),
+            easing = CRISP_SNAP_EASING,
+        )
+    }
+}
+
+internal fun buildSubtitleMarkerSpec(style: ScrollEasingStyle): AnimationSpec<Float> {
+    if (SubJumpMotion.isMinimal) return tween(durationMillis = 110, easing = CRISP_SNAP_EASING)
+    return when (style) {
+        ScrollEasingStyle.SILK_GLIDE -> tween(durationMillis = 740, easing = SILK_GLIDE_EASING)
+        ScrollEasingStyle.SPRING_ELASTIC -> spring(dampingRatio = 0.54f, stiffness = 210f)
+        ScrollEasingStyle.CRISP_SNAP -> tween(durationMillis = 145, easing = CRISP_SNAP_EASING)
+    }
+}
+
+internal fun buildSubtitleFocusSpec(style: ScrollEasingStyle): AnimationSpec<Float> {
+    if (SubJumpMotion.isMinimal) return tween(durationMillis = 100, easing = CRISP_SNAP_EASING)
+    return when (style) {
+        ScrollEasingStyle.SILK_GLIDE -> tween(durationMillis = 680, easing = SILK_GLIDE_EASING)
+        ScrollEasingStyle.SPRING_ELASTIC -> spring(dampingRatio = 0.56f, stiffness = 280f)
+        ScrollEasingStyle.CRISP_SNAP -> tween(durationMillis = 130, easing = CRISP_SNAP_EASING)
+    }
+}
 
 private data class TokenSpan(
     val tokenIndex: Int,
@@ -250,6 +303,11 @@ fun SubtitlePanel(
     translations: Map<Int, String>,
     activeCueIndex: Int,
     loopCueIndex: Int,
+    loopCueEndIndex: Int = loopCueIndex,
+    shadowingState: ShadowingState = ShadowingState(),
+    paused: Boolean,
+    inspecting: Boolean,
+    rate: Float,
     wordProgressFlow: StateFlow<WordProgressState>,
     currentTimeFlow: StateFlow<Double>,
     phraseMatcher: SubDictPhraseMatcher?,
@@ -270,6 +328,17 @@ fun SubtitlePanel(
     onToggleMaskTranslations: () -> Unit,
     onSeekToCue: (SubtitleCue) -> Unit,
     onToggleLoopCueAt: (SubtitleCue) -> Unit,
+    onSetLoopRangeEndAt: (SubtitleCue) -> Unit = onToggleLoopCueAt,
+    onExtendLoopRangeBy: (Int) -> Unit = {},
+    onClearLoopRange: () -> Unit = {},
+    onToggleShadowing: () -> Unit = {},
+    onStartShadowingRecording: () -> Unit = {},
+    onStopShadowingRecording: () -> Unit = {},
+    onPlayShadowingOriginal: () -> Unit = {},
+    onPlayShadowingRecording: () -> Unit = {},
+    onPlayShadowingCompare: () -> Unit = {},
+    onStopShadowing: () -> Unit = {},
+    onShadowingPermissionDenied: () -> Unit = {},
     onWordTapped: (term: String, category: VocabCategory, cue: SubtitleCue, fallbackWord: String?) -> Unit,
     onExtractSentence: (SubtitleCue) -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
@@ -288,6 +357,8 @@ fun SubtitlePanel(
     var selectionCueId by remember { mutableStateOf<String?>(null) }
     var selectionStartIdx by remember { mutableStateOf<Int?>(null) }
     var selectionEndIdx by remember { mutableStateOf<Int?>(null) }
+    val countdown = remember { Animatable(1f) }
+    var recenter by remember { mutableStateOf(0) }
     var autoFollowPaused by remember { mutableStateOf(false) }
     var userDragging by remember { mutableStateOf(false) }
     var userInteractionNonce by remember { mutableIntStateOf(0) }
@@ -359,24 +430,25 @@ fun SubtitlePanel(
         listState.isScrollInProgress,
         userInteractionNonce,
         phraseSelectMode,
-        trimmedSearch,
-        activeVisibleIndex,
+        trimmedSearch, paused, inspecting, activeVisibleIndex >= 0,
     ) {
-        if (!autoFollowPaused || userDragging || listState.isScrollInProgress ||
+        countdown.snapTo(1f)
+        if (paused || inspecting || !autoFollowPaused || userDragging || listState.isScrollInProgress ||
             phraseSelectMode || trimmedSearch.isNotEmpty() || activeVisibleIndex !in visibleCues.indices
         ) {
             return@LaunchedEffect
         }
-        delay(5_000L)
+        countdown.animateTo(0f, tween(5000, easing = LinearEasing))
         autoFollowPaused = false
     }
 
-    suspend fun glidePixels(delta: Float) {
+    suspend fun glidePixels(delta: Float, easingStyle: ScrollEasingStyle) {
         if (abs(delta) <= 2f) return
         var prev = 0f
         val anim = Animatable(0f)
+        val spec = buildSubtitleScrollSpec(delta, rate, easingStyle)
         try {
-            anim.animateTo(targetValue = delta, animationSpec = SubJumpMotion.SilkScroll) {
+            anim.animateTo(targetValue = delta, animationSpec = spec) {
                 if (userDragging || listState.isScrollInProgress) {
                     throw CancellationException("user_scroll_override")
                 }
@@ -384,7 +456,8 @@ fun SubtitlePanel(
                 prev = value
                 if (step != 0f) {
                     val consumed = listState.dispatchRawDelta(step)
-                    if (abs(step) > 0.75f && abs(consumed) < 0.05f) {
+                    // When using spring overshoot, only abort on edge when pushing further in the scroll direction
+                    if (abs(step) > 0.75f && abs(consumed) < 0.05f && (step * delta > 0f)) {
                         throw CancellationException("scroll_edge_reached")
                     }
                 }
@@ -396,7 +469,12 @@ fun SubtitlePanel(
         }
     }
 
-    suspend fun smoothGlideToCue(targetIndex: Int, mode: ScrollMotionMode, forceCenter: Boolean = false) {
+    suspend fun smoothGlideToCue(
+        targetIndex: Int,
+        mode: ScrollMotionMode,
+        easingStyle: ScrollEasingStyle,
+        forceCenter: Boolean = false,
+    ) {
         if (targetIndex !in visibleCues.indices || userDragging || listState.isScrollInProgress) return
         val layout = listState.layoutInfo
         val viewportH = (layout.viewportEndOffset - layout.viewportStartOffset).coerceAtLeast(1)
@@ -418,7 +496,7 @@ fun SubtitlePanel(
                 if (itemTop >= safeTop && itemBottom <= safeBottom) return
             }
             val delta = (itemInfo.offset - targetTopPx).toFloat()
-            glidePixels(delta)
+            glidePixels(delta, easingStyle)
             return
         }
 
@@ -438,12 +516,12 @@ fun SubtitlePanel(
                     firstVis.offset - distance * avgItemSpan
                 }
                 val estDelta = (approxItemTop - targetTopPx).toFloat()
-                glidePixels(estDelta)
+                glidePixels(estDelta, easingStyle)
                 val settled = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetIndex }
                 if (settled != null) {
                     val rem = (settled.offset - targetTopPx).toFloat()
                     if (abs(rem) > 8f) {
-                        glidePixels(rem)
+                        glidePixels(rem, easingStyle)
                     }
                 }
                 return
@@ -452,16 +530,26 @@ fun SubtitlePanel(
 
         val leadPx = 72
         listState.scrollToItem(targetIndex, scrollOffset = -(targetTopPx - leadPx))
-        glidePixels(-leadPx.toFloat())
+        glidePixels(-leadPx.toFloat(), easingStyle)
     }
 
-    LaunchedEffect(activeVisibleIndex, visibleCues.size, settings.scrollMotionMode, trimmedSearch, autoFollowPaused) {
-        if (trimmedSearch.isNotEmpty() || autoFollowPaused || activeVisibleIndex !in visibleCues.indices) {
+    LaunchedEffect(
+        activeVisibleIndex,
+        visibleCues.size,
+        settings.scrollMotionMode,
+        settings.scrollEasingStyle,
+        trimmedSearch,
+        autoFollowPaused,
+        inspecting,
+        phraseSelectMode,
+        recenter,
+    ) {
+        glideJob?.cancel()
+        if (inspecting || phraseSelectMode || trimmedSearch.isNotEmpty() || autoFollowPaused || activeVisibleIndex !in visibleCues.indices) {
             return@LaunchedEffect
         }
-        glideJob?.cancel()
         glideJob = scope.launch {
-            smoothGlideToCue(activeVisibleIndex, settings.scrollMotionMode, forceCenter = false)
+            smoothGlideToCue(activeVisibleIndex, settings.scrollMotionMode, settings.scrollEasingStyle, forceCenter = false)
         }
     }
 
@@ -684,6 +772,16 @@ fun SubtitlePanel(
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         HeaderIconButton(
+                            icon = SubJumpIcons.Mic,
+                            contentDescription = "跟读录音对比",
+                            active = shadowingState.panelOpen,
+                            onClick = {
+                                quickSettingsOpen = false
+                                onToggleShadowing()
+                            },
+                        )
+
+                        HeaderIconButton(
                             icon = if (settings.maskSidebarTranslation) SubJumpIcons.EyeOff else SubJumpIcons.Eye,
                             contentDescription = "隐藏或显示译文",
                             active = settings.maskSidebarTranslation && showTranslations,
@@ -797,6 +895,31 @@ fun SubtitlePanel(
                 )
             }
         }
+
+        // A-B Multi-Cue Loop Banner
+        LoopRangeBanner(
+            visible = loopCueIndex >= 0 && cues.isNotEmpty(),
+            startIndex = loopCueIndex,
+            endIndex = if (loopCueEndIndex >= loopCueIndex) loopCueEndIndex else loopCueIndex,
+            totalCues = cues.size,
+            onShrinkEnd = { onExtendLoopRangeBy(-1) },
+            onExtendEnd = { onExtendLoopRangeBy(+1) },
+            onOpenShadowing = { if (!shadowingState.panelOpen) onToggleShadowing() },
+            onClearLoop = onClearLoopRange,
+        )
+
+        // Shadowing Studio Bar (Record -> Listen -> Original vs. Recording A/B Compare)
+        ShadowingStudioBar(
+            state = shadowingState,
+            onStartRecording = onStartShadowingRecording,
+            onStopRecording = onStopShadowingRecording,
+            onPlayOriginal = onPlayShadowingOriginal,
+            onPlayRecording = onPlayShadowingRecording,
+            onPlayCompare = onPlayShadowingCompare,
+            onStopPlayback = onStopShadowing,
+            onClose = onToggleShadowing,
+            onPermissionDenied = onShadowingPermissionDenied,
+        )
 
         // Phrase selection bar
         AnimatedVisibility(visible = phraseSelectMode) {
@@ -975,7 +1098,15 @@ fun SubtitlePanel(
                                 ) { visIndex, cue ->
                                     val isActive = cue.index == activeCueIndex
                                     val isPast = activeCueIndex >= 0 && cue.index < activeCueIndex
-                                    val isLoop = loopCueIndex == cue.index
+                                    val effectiveLoopEnd = if (loopCueEndIndex >= loopCueIndex) loopCueEndIndex else loopCueIndex
+                                    val isLoop = loopCueIndex >= 0 && cue.index in loopCueIndex..effectiveLoopEnd
+                                    val loopBadgeLabel = when {
+                                        !isLoop -> null
+                                        loopCueIndex == effectiveLoopEnd -> "循环中"
+                                        cue.index == loopCueIndex -> "A 起点"
+                                        cue.index == effectiveLoopEnd -> "B 终点"
+                                        else -> "A-B"
+                                    }
                                     val translation = translations[cue.index]
                                     val rangeForCue = if (phraseSelectMode && selectionCueId == cue.id && selectionStartIdx != null) {
                                         val s = minOf(selectionStartIdx!!, selectionEndIdx ?: selectionStartIdx!!)
@@ -984,18 +1115,34 @@ fun SubtitlePanel(
                                     } else null
 
                                     val depthAlpha = when {
-                                        settings.dimInactiveCues && trimmedSearch.isEmpty() -> {
-                                            if (isActive || isLoop || rangeForCue != null) 1f else 0.36f
+                                        paused || autoFollowPaused || userDragging || phraseSelectMode ||
+                                            trimmedSearch.isNotEmpty() || activeVisibleIndex < 0 -> 1f
+                                        settings.dimInactiveCues -> when {
+                                            isActive || isLoop || rangeForCue != null -> 1f
+                                            abs(visIndex - activeVisibleIndex) == 1 ->
+                                                if (settings.scrollEasingStyle == ScrollEasingStyle.SILK_GLIDE) 0.56f else 0.64f
+                                            else ->
+                                                if (settings.scrollEasingStyle == ScrollEasingStyle.SILK_GLIDE) 0.28f else 0.36f
                                         }
                                         useSpringDepth -> {
                                             if (isActive) 1f
-                                            else (0.88f - abs(visIndex - activeVisibleIndex) * 0.10f).coerceIn(0.45f, 0.88f)
+                                            else (0.86f - abs(visIndex - activeVisibleIndex) * 0.10f).coerceIn(0.42f, 0.86f)
                                         }
                                         else -> 1f
                                     }
-                                    val depthScale = if (useSpringDepth) {
-                                        if (isActive) 1.006f else 0.990f
-                                    } else 1f
+                                    val allowScaleLift = !autoFollowPaused &&
+                                        trimmedSearch.isEmpty() &&
+                                        activeVisibleIndex >= 0 &&
+                                        !SubJumpMotion.isMinimal
+                                    val depthScale = if (!allowScaleLift) {
+                                        1f
+                                    } else {
+                                        when (settings.scrollEasingStyle) {
+                                            ScrollEasingStyle.SPRING_ELASTIC -> if (isActive) 1.022f else 0.985f
+                                            ScrollEasingStyle.SILK_GLIDE -> if (isActive) 1.012f else 0.990f
+                                            ScrollEasingStyle.CRISP_SNAP -> 1f
+                                        }
+                                    }
 
                                     val cachedModel = precomputedLayouts[cue.id]
                                     val isTranslationMasked = settings.maskSidebarTranslation &&
@@ -1012,9 +1159,11 @@ fun SubtitlePanel(
                                         isActive = isActive,
                                         isPast = isPast,
                                         isLoop = isLoop,
+                                        loopBadgeLabel = loopBadgeLabel,
                                         wordProgressFlow = wordProgressFlow,
                                         currentTimeFlow = currentTimeFlow,
                                         showTeleprompterBar = isActive && useTeleprompter,
+                                        scrollEasingStyle = settings.scrollEasingStyle,
                                         depthAlpha = depthAlpha,
                                         depthScale = depthScale,
                                         fontSizeSp = settings.sizes(isLandscape).sidebarSp,
@@ -1047,7 +1196,11 @@ fun SubtitlePanel(
                                         },
                                         onToggleLoop = {
                                             view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                                            onToggleLoopCueAt(cue)
+                                            if (loopCueIndex >= 0 && cue.index != loopCueIndex) {
+                                                onSetLoopRangeEndAt(cue)
+                                            } else {
+                                                onToggleLoopCueAt(cue)
+                                            }
                                         },
                                         onTokenClick = { tokenIndex, rawToken, matchedPhrase ->
                                             userInteractionNonce += 1
@@ -1073,6 +1226,65 @@ fun SubtitlePanel(
                                 }
                             }
 
+                            val marker = remember { Animatable(0f) }
+                            LaunchedEffect(activeVisibleIndex, visibleCues, settings.scrollEasingStyle) {
+                                if (activeVisibleIndex < 0) return@LaunchedEffect
+                                val distance = abs(marker.value - activeVisibleIndex)
+                                if (distance > 3.5f || SubJumpMotion.isMinimal) marker.snapTo(activeVisibleIndex.toFloat())
+                                else marker.animateTo(activeVisibleIndex.toFloat(), buildSubtitleMarkerSpec(settings.scrollEasingStyle))
+                            }
+                            val accentBarColor = SubJumpColors.Accent
+                            val accentHaloColor = SubJumpColors.Accent.copy(alpha = 0.24f)
+                            val accentBarWidthDp = SubJumpStyle.AccentBarWidth
+                            androidx.compose.foundation.Canvas(Modifier.fillMaxSize().clipToBounds()) {
+                                if (activeVisibleIndex < 0) return@Canvas
+                                val rows = listState.layoutInfo.visibleItemsInfo
+                                val padTop = listState.layoutInfo.beforeContentPadding
+                                val position = marker.value
+                                val baseIdx = kotlin.math.floor(position).toInt()
+                                val frac = position - baseIdx
+
+                                fun rowCenter(i: Int) = rows.firstOrNull { it.index == i }?.let {
+                                    it.offset + it.size / 2f + padTop
+                                }
+                                fun rowHeight(i: Int) = rows.firstOrNull { it.index == i }?.size?.toFloat()
+
+                                val yA = rowCenter(baseIdx) ?: rowCenter(activeVisibleIndex) ?: return@Canvas
+                                val yB = rowCenter(baseIdx + 1) ?: yA
+                                val mid = yA + (yB - yA) * frac
+
+                                val hA = rowHeight(baseIdx) ?: rowHeight(activeVisibleIndex) ?: 72.dp.toPx()
+                                val hB = rowHeight(baseIdx + 1) ?: hA
+                                val interpH = hA + (hB - hA) * frac
+
+                                // Liquid stretch while gliding between sentences
+                                val inFlight = if (settings.scrollEasingStyle == ScrollEasingStyle.CRISP_SNAP) {
+                                    0f
+                                } else {
+                                    abs(activeVisibleIndex.toFloat() - position).coerceIn(0f, 1f)
+                                }
+                                val stretchPx = inFlight * 24.dp.toPx()
+                                val barH = (interpH * 0.56f).coerceIn(28.dp.toPx(), 54.dp.toPx()) + stretchPx
+                                val barW = accentBarWidthDp.toPx()
+                                val barX = 10.dp.toPx()
+
+                                // Soft luminous halo behind the accent bar
+                                val haloW = barW + 5.dp.toPx()
+                                val haloH = barH + 8.dp.toPx()
+                                drawRoundRect(
+                                    color = accentHaloColor,
+                                    topLeft = Offset(barX - 2.5.dp.toPx(), mid - haloH * 0.5f),
+                                    size = Size(haloW, haloH),
+                                    cornerRadius = CornerRadius(haloW * 0.5f, haloW * 0.5f),
+                                )
+                                drawRoundRect(
+                                    color = accentBarColor,
+                                    topLeft = Offset(barX, mid - barH * 0.5f),
+                                    size = Size(barW, barH),
+                                    cornerRadius = CornerRadius(barW * 0.5f, barW * 0.5f),
+                                )
+                            }
+
                             // Floating Q弹 "Back to current cue" pill
                             androidx.compose.animation.AnimatedVisibility(
                                 visible = (autoFollowPaused || !isActiveVisible) && activeVisibleIndex in visibleCues.indices && trimmedSearch.isEmpty(),
@@ -1087,10 +1299,7 @@ fun SubtitlePanel(
                                 BouncySurface(
                                     onClick = {
                                         autoFollowPaused = false
-                                        glideJob?.cancel()
-                                        glideJob = scope.launch {
-                                            smoothGlideToCue(activeVisibleIndex, settings.scrollMotionMode, forceCenter = true)
-                                        }
+                                        recenter++
                                     },
                                     shape = CircleShape,
                                     color = SubJumpColors.Accent,
@@ -1102,7 +1311,11 @@ fun SubtitlePanel(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
-                                        Icon(
+                                        if (autoFollowPaused && !paused && !inspecting && !phraseSelectMode && !userDragging) {
+                                            androidx.compose.foundation.Canvas(Modifier.size(16.dp)) {
+                                                drawArc(SubJumpColors.AccentOn, -90f, 360f * countdown.value, false, style = Stroke(2.dp.toPx()))
+                                            }
+                                        } else Icon(
                                             imageVector = SubJumpIcons.Locate,
                                             contentDescription = null,
                                             tint = SubJumpColors.AccentOn,
@@ -1605,6 +1818,24 @@ private fun QuickMotionPopover(
                             }
 
                             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text("字幕切换动效", color = SubJumpColors.TextSecondary, fontSize = 11.5.sp)
+                                SubJumpSegmentedControl(
+                                    options = ScrollEasingStyle.entries,
+                                    selectedOption = settings.scrollEasingStyle,
+                                    onSelect = { style -> onUpdateSettings { it.copy(scrollEasingStyle = style) } },
+                                    label = { it.labelZh },
+                                    height = 32.dp,
+                                    fontSize = 10.5.sp,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Text(
+                                    text = settings.scrollEasingStyle.descriptionZh,
+                                    color = SubJumpColors.TextMuted,
+                                    fontSize = 10.5.sp,
+                                )
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Text("智能断句档位", color = SubJumpColors.TextSecondary, fontSize = 11.5.sp)
                                 SubJumpSegmentedControl(
                                     options = SentenceMergeMode.entries,
@@ -1914,9 +2145,11 @@ private fun CueCard(
     isActive: Boolean,
     isPast: Boolean,
     isLoop: Boolean,
+    loopBadgeLabel: String?,
     wordProgressFlow: StateFlow<WordProgressState>,
     currentTimeFlow: StateFlow<Double>,
     showTeleprompterBar: Boolean,
+    scrollEasingStyle: ScrollEasingStyle,
     depthAlpha: Float,
     depthScale: Float,
     fontSizeSp: Float,
@@ -1931,19 +2164,26 @@ private fun CueCard(
     onTokenClick: (Int, String, String?) -> Unit,
     onExtractAi: () -> Unit,
 ) {
+    val focusSpec = remember(scrollEasingStyle, SubJumpMotion.profile) {
+        buildSubtitleFocusSpec(scrollEasingStyle)
+    }
     val activeProgressState = animateFloatAsState(
         targetValue = if (isActive) 1f else 0f,
-        animationSpec = SubJumpMotion.FocusCard,
+        animationSpec = focusSpec,
         label = "cue_focus_p",
     )
     val depthAlphaState = animateFloatAsState(
         targetValue = depthAlpha,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 420f),
+        animationSpec = when (scrollEasingStyle) {
+            ScrollEasingStyle.SILK_GLIDE -> tween(560, easing = SILK_GLIDE_EASING)
+            ScrollEasingStyle.SPRING_ELASTIC -> spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 320f)
+            ScrollEasingStyle.CRISP_SNAP -> tween(120, easing = CRISP_SNAP_EASING)
+        },
         label = "cue_depth_alpha",
     )
     val depthScaleState = animateFloatAsState(
         targetValue = depthScale,
-        animationSpec = SubJumpMotion.FocusCard,
+        animationSpec = focusSpec,
         label = "cue_depth_scale",
     )
 
@@ -1968,12 +2208,16 @@ private fun CueCard(
     }
 
     val cueCornerDp = SubJumpStyle.CueCorner
-    val accentBarW = SubJumpStyle.AccentBarWidth
+
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .graphicsLayer {
+                // Inactive text rows need no full-card offscreen buffer.
+                compositingStrategy = if (activeProgressState.value == 0f) {
+                    androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+                } else androidx.compose.ui.graphics.CompositingStrategy.Auto
                 alpha = depthAlphaState.value
                 val combinedScale = depthScaleState.value * pressScaleState.value
                 scaleX = combinedScale
@@ -1982,7 +2226,7 @@ private fun CueCard(
             }
             .clip(RoundedCornerShape(cueCornerDp))
             .drawBehind {
-                val p = activeProgressState.value
+                val p = activeProgressState.value.coerceIn(0f, 1f)
                 val radiusPx = cueCornerDp.toPx()
                 val corner = CornerRadius(radiusPx, radiusPx)
                 if (p > 0.01f) {
@@ -2000,17 +2244,6 @@ private fun CueCard(
                         size = Size(size.width - strokePx, size.height - strokePx),
                         cornerRadius = corner,
                         style = Stroke(width = strokePx),
-                    )
-                }
-                if (p > 0.02f) {
-                    val barW = accentBarW.toPx()
-                    val barH = (40.dp.toPx() * p).coerceAtMost(size.height * 0.68f)
-                    val topY = (size.height - barH) * 0.5f
-                    drawRoundRect(
-                        color = SubJumpColors.Accent.copy(alpha = p),
-                        topLeft = Offset(0f, topY),
-                        size = Size(barW, barH),
-                        cornerRadius = CornerRadius(barW, barW),
                     )
                 }
             },
@@ -2057,14 +2290,14 @@ private fun CueCard(
                         fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
                         style = TabularNumTextStyle,
                     )
-                    if (isLoop) {
+                    if (isLoop && !loopBadgeLabel.isNullOrBlank()) {
                         Surface(
                             shape = CircleShape,
                             color = SubJumpColors.AccentSoft,
                             border = BorderStroke(1.dp, SubJumpColors.AccentBorder),
                         ) {
                             Text(
-                                text = "循环中",
+                                text = loopBadgeLabel,
                                 color = SubJumpColors.Accent,
                                 fontSize = 9.5.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -2310,6 +2543,26 @@ private fun InteractiveCueText(
     val savedBg = SubJumpColors.SavedWordBg
     val primaryText = SubJumpColors.TextPrimary
 
+    val highlight = remember { androidx.compose.animation.core.Animatable(
+        androidx.compose.ui.geometry.Rect.Zero, androidx.compose.ui.geometry.Rect.VectorConverter
+    ) }
+    val opacity = remember { Animatable(0f) }
+    LaunchedEffect(activeWordIndex, textLayout, isActive) {
+        val layout = textLayout
+        val token = layoutModel.spans.firstOrNull { it.tokenIndex == activeWordIndex }
+        if (layout == null || token == null || token.end > layout.layoutInput.text.length || token.end <= token.start || !isActive) {
+            opacity.snapTo(0f)
+            return@LaunchedEffect
+        }
+        val a = layout.getBoundingBox(token.start)
+        val b = layout.getBoundingBox(token.end - 1)
+        val rect = if (a.top == b.top) a.copy(left = minOf(a.left,b.left), right = maxOf(a.right,b.right)) else a
+        if (SubJumpMotion.isMinimal || highlight.value.top != rect.top || opacity.value < 1f) {
+            opacity.snapTo(0f)
+            highlight.snapTo(rect)
+            opacity.animateTo(1f, tween(if (SubJumpMotion.isMinimal) 0 else 65))
+        } else highlight.animateTo(rect, tween(80))
+    }
     val annotated = remember(
         layoutModel,
         isActive,
@@ -2344,7 +2597,7 @@ private fun InteractiveCueText(
                     isSpeaking -> addStyle(
                         SpanStyle(
                             color = speakingFg,
-                            background = speakingBg,
+                            background = Color.Transparent,
                         ),
                         span.start,
                         span.end,
@@ -2386,6 +2639,12 @@ private fun InteractiveCueText(
         onTextLayout = { textLayout = it },
         modifier = Modifier
             .fillMaxWidth()
+            .drawBehind {
+                if (opacity.value > 0f) {
+                    val r = highlight.value
+                    drawRoundRect(speakingBg, r.topLeft, r.size, CornerRadius(3.dp.toPx()), alpha = opacity.value)
+                }
+            }
             .then(
                 if (layoutModel.phraseRanges.isNotEmpty()) {
                     Modifier.drawBehind {

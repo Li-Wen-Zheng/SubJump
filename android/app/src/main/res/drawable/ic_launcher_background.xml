@@ -6,49 +6,56 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Deep obsidian-midnight base gradient -->
+    <!-- Lower pure amber full-bleed base -->
     <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:type="linear"
-                android:startX="0"
-                android:startY="0"
-                android:endX="108"
-                android:endY="108">
-                <item android:offset="0.0" android:color="#FF0E1528" />
-                <item android:offset="0.52" android:color="#FF090D1A" />
-                <item android:offset="1.0" android:color="#FF0D0A1E" />
+                android:startX="16"
+                android:startY="64"
+                android:endX="94"
+                android:endY="104">
+                <item android:offset="0.0" android:color="#FFFBBF24" />
+                <item android:offset="0.55" android:color="#FFF59E0B" />
+                <item android:offset="1.0" android:color="#FFD97706" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Upper-left luminous aurora cyan glow -->
-    <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
+    <!-- Subtle shadow under sloped graphite horizon -->
+    <path
+        android:fillColor="#3078350F"
+        android:pathData="M0,0 L108,0 L108,73.5 L0,79.8 Z" />
+
+    <!-- Upper full-bleed deep graphite card with gentle -4 deg slope -->
+    <path android:pathData="M0,0 L108,0 L108,71.2 L0,77.6 Z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:type="radial"
-                android:centerX="26"
-                android:centerY="22"
-                android:gradientRadius="72">
-                <item android:offset="0.0" android:color="#6638BDF8" />
-                <item android:offset="0.45" android:color="#223B82F6" />
-                <item android:offset="1.0" android:color="#00090D1A" />
+                android:type="linear"
+                android:startX="10"
+                android:startY="8"
+                android:endX="98"
+                android:endY="80">
+                <item android:offset="0.0" android:color="#FF282D3A" />
+                <item android:offset="0.55" android:color="#FF1A1E28" />
+                <item android:offset="1.0" android:color="#FF12151C" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Lower-right velvet violet-magenta glow -->
-    <path android:pathData="M0,0 L108,0 L108,108 L0,108 Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:type="radial"
-                android:centerX="84"
-                android:centerY="84"
-                android:gradientRadius="68">
-                <item android:offset="0.0" android:color="#5E8B5CF6" />
-                <item android:offset="0.5" android:color="#1EEC4899" />
-                <item android:offset="1.0" android:color="#00090D1A" />
-            </gradient>
-        </aapt:attr>
-    </path>
+    <!-- Subtle geometric slanted watermark accents echoing SubJump editorial texture -->
+    <group
+        android:pivotX="54"
+        android:pivotY="42"
+        android:rotation="-12">
+        <path
+            android:fillColor="#16FFFFFF"
+            android:pathData="M-6,22 L28,22 L28,31 L-6,31 Z M36,22 L76,22 L76,31 L36,31 Z M84,22 L116,22 L116,31 L84,31 Z" />
+        <path
+            android:fillColor="#14FFFFFF"
+            android:pathData="M8,38 L46,38 L46,47 L8,47 Z M54,38 L98,38 L98,47 L54,47 Z" />
+        <path
+            android:fillColor="#12FFFFFF"
+            android:pathData="M-10,54 L30,54 L30,63 L-10,63 Z M38,54 L82,54 L82,63 L38,63 Z" />
+    </group>
 </vector>

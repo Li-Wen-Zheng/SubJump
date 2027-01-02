@@ -651,6 +651,36 @@ function splitCueBalanced(
   return splitCueByRanges(cue, ranges, sourceSpans);
 }
 
+// Only fill untimed fragments in a mixed group. Use the original fragment
+// boundaries, so pauses and real word timestamps survive chained merges.
+function withMergedWords(merged: Cue, parts: readonly Cue[]): Cue {
+  if (parts.length < 2 || !parts.some((part) => part.words?.length)) return merged;
+  const words: CueWord[] = [];
+  for (const [i, part] of parts.entries()) {
+    const space = i > 0 && needsSpaceBetween(parts[i - 1]!.text, part.text);
+    if (part.words?.length) {
+      for (const [j, word] of part.words.entries()) {
+        words.push(j === 0 && space ? { ...word, spaceBefore: true } : word);
+      }
+      continue;
+    }
+    const tokens = part.text.split(' ');
+    const weights = tokens.map((token) => Math.max(1, visualLength(token)));
+    const total = weights.reduce((sum, weight) => sum + weight, 0);
+    const nextStart = parts[i + 1]?.start ?? part.end;
+    const end = Math.max(part.start, Math.min(part.end, nextStart));
+    let start = part.start;
+    let consumed = 0;
+    for (const [j, text] of tokens.entries()) {
+      consumed += weights[j]!;
+      const until = consumed === total ? end : part.start + (end - part.start) * consumed / total;
+      words.push({ text, start, end: until, ...(j > 0 || space ? { spaceBefore: true } : {}) });
+      start = until;
+    }
+  }
+  return { ...merged, words };
+}
+
 /**
  * 适中智能断句（两阶段语义均衡算法）：
  * 1) 先把同一未完结句子的相邻碎片合成为完整语义句（保留词级时间戳、原始片段边界锚点与真实停顿边界）；
@@ -680,6 +710,7 @@ export function mergeBalancedCues(
   }
 
   const assembled: Array<{ cue: Cue; spans: SourceSpan[] }> = [];
+  let groupStart = 0;
   let current: Cue = { ...prepared[0]! };
   let currentSpans: SourceSpan[] = [
     { startOffset: 0, endOffset: current.text.length, startTime: current.start, endTime: current.end },
@@ -716,34 +747,22 @@ export function mergeBalancedCues(
         endTime: next.end,
       });
 
-      const mergedWords =
-        current.words && current.words.length > 0 && next.words && next.words.length > 0
-          ? [
-              ...current.words,
-              ...next.words.map((word, idx) =>
-                idx === 0
-                  ? { ...word, ...(joinWithSpace ? { spaceBefore: true } : {}) }
-                  : { ...word },
-              ),
-            ]
-          : undefined;
-
       current = {
         id: current.id,
         start: current.start,
         end: nextEnd,
         text: combinedText,
-        ...(mergedWords ? { words: mergedWords } : {}),
       };
     } else {
-      assembled.push({ cue: current, spans: currentSpans });
+      assembled.push({ cue: withMergedWords(current, prepared.slice(groupStart, i)), spans: currentSpans });
+      groupStart = i;
       current = { ...next };
       currentSpans = [
         { startOffset: 0, endOffset: current.text.length, startTime: current.start, endTime: current.end },
       ];
     }
   }
-  assembled.push({ cue: current, spans: currentSpans });
+  assembled.push({ cue: withMergedWords(current, prepared.slice(groupStart)), spans: currentSpans });
 
   // 第二阶段：对每个完整句按语义边界与舒适长度做全局均匀断句，同时保留精确的原始边界时间戳
   const finalCues = assembled.flatMap(({ cue: c, spans }) =>
@@ -772,6 +791,7 @@ export function mergeSentenceCues(
   const maxVisualLength = options.maxVisualLength ?? 240;
 
   const merged: Cue[] = [];
+  let groupStart = 0;
   let current: Cue = { ...prepared[0]! };
 
   for (let i = 1; i < prepared.length; i += 1) {
@@ -791,31 +811,19 @@ export function mergeSentenceCues(
       visualLength(combinedText) <= maxVisualLength;
 
     if (canMerge) {
-      const mergedWords =
-        current.words && current.words.length > 0 && next.words && next.words.length > 0
-          ? [
-              ...current.words,
-              ...next.words.map((word, idx) =>
-                idx === 0
-                  ? { ...word, ...(joinWithSpace ? { spaceBefore: true } : {}) }
-                  : { ...word },
-              ),
-            ]
-          : undefined;
-
       current = {
         id: current.id,
         start: current.start,
         end: nextEnd,
         text: combinedText,
-        ...(mergedWords ? { words: mergedWords } : {}),
       };
     } else {
-      merged.push(current);
+      merged.push(withMergedWords(current, prepared.slice(groupStart, i)));
+      groupStart = i;
       current = { ...next };
     }
   }
-  merged.push(current);
+  merged.push(withMergedWords(current, prepared.slice(groupStart)));
 
   return merged.map((cue, index) => ({ ...cue, id: `c${index}` }));
 }

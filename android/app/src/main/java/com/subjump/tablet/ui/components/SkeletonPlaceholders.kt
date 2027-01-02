@@ -1,5 +1,6 @@
 package com.subjump.tablet.ui.components
 
+import android.graphics.Bitmap
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -7,10 +8,13 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -20,12 +24,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,10 +44,15 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.subjump.tablet.data.CachedHomeVideo
 import com.subjump.tablet.ui.theme.SubJumpColors
+import com.subjump.tablet.ui.theme.TabularNumTextStyle
 
 /**
  * Zero-recomposition 120Hz GPU shimmer phase state.
@@ -77,6 +92,152 @@ fun Modifier.shimmerFill(
             end = Offset(startX + 320f, size.height.coerceAtLeast(120f)),
         ),
     )
+}
+
+/**
+ * Instant cold-start native video grid hydrated from the Stale-While-Revalidate disk cache
+ * (~150ms first paint with real clickable YouTube cards while live GeckoView refreshes behind it).
+ */
+@Composable
+fun CachedHomeFeedOverlay(
+    items: List<CachedHomeVideo>,
+    isLandscape: Boolean,
+    loadBitmap: suspend (String) -> Bitmap?,
+    onSelectVideo: (CachedHomeVideo) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cols = if (isLandscape) 3 else 2
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(SubJumpColors.Canvas),
+    ) {
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(cols),
+            contentPadding = PaddingValues(
+                horizontal = if (isLandscape) 20.dp else 14.dp,
+                vertical = 14.dp,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            items(items, key = { it.videoId }) { video ->
+                CachedHomeVideoCard(
+                    video = video,
+                    loadBitmap = loadBitmap,
+                    onClick = { onSelectVideo(video) },
+                )
+            }
+        }
+
+        // Subtle live-sync status pill in top-right corner
+        Surface(
+            shape = CircleShape,
+            color = SubJumpColors.PopoverSurface.copy(alpha = 0.92f),
+            border = BorderStroke(1.dp, SubJumpColors.Border),
+            shadowElevation = 6.dp,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 12.dp, end = 16.dp),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                CircularProgressIndicator(
+                    color = SubJumpColors.Accent,
+                    strokeWidth = 1.6.dp,
+                    modifier = Modifier.size(11.dp),
+                )
+                Text(
+                    text = "同步最新推荐…",
+                    color = SubJumpColors.TextSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CachedHomeVideoCard(
+    video: CachedHomeVideo,
+    loadBitmap: suspend (String) -> Bitmap?,
+    onClick: () -> Unit,
+) {
+    val bmp by produceState<Bitmap?>(initialValue = null, key1 = video.videoId) {
+        value = loadBitmap(video.videoId)
+    }
+    Column(
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(SubJumpColors.SurfaceElevated),
+        ) {
+            val bitmap = bmp
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = video.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            if (video.duration.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = Color(0xCC09090B),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(7.dp),
+                ) {
+                    Text(
+                        text = video.duration,
+                        color = Color(0xFFF8FAFC),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        style = TabularNumTextStyle,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = video.title,
+                color = SubJumpColors.TextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                lineHeight = 19.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val subline = listOf(video.channel, video.meta)
+                .filter { it.isNotBlank() }
+                .joinToString(" · ")
+            if (subline.isNotBlank()) {
+                Text(
+                    text = subline,
+                    color = SubJumpColors.TextMuted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
 }
 
 /**

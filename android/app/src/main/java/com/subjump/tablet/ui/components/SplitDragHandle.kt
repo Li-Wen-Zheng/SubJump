@@ -115,6 +115,7 @@ fun SplitDragHandle(
                 var activeDrag = false
                 var committedRatio = latestCurrentRatio.coerceIn(minRatio, maxRatio)
                 var lastEmitted = committedRatio
+                var snapped: Float? = null
 
                 val finishedNormally = drag(pointerId) { change ->
                     val coords = handleCoordsRef[0]
@@ -138,7 +139,13 @@ fun SplitDragHandle(
                         } else {
                             posInStage / usableSpan
                         }
-                        val next = raw.coerceIn(minRatio, maxRatio)
+                        val anchor = snapped?.takeIf { abs(raw - it) < 0.021f }
+                            ?: listOf(1f / 3, 0.4f, 0.5f, 0.6f, 2f / 3).firstOrNull {
+                                it in minRatio..maxRatio && abs(raw - it) < 0.012f
+                            }
+                        if (anchor != null && snapped != anchor) SubJumpHaptics.tick(view)
+                        snapped = anchor
+                        val next = anchor ?: raw.coerceIn(minRatio, maxRatio)
                         committedRatio = next
                         // Quantize live layout updates to ~4px steps so SurfaceView resizing stays light & silky
                         if (abs(next - lastEmitted) >= 0.004f || next == minRatio || next == maxRatio) {

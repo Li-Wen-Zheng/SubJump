@@ -6,7 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
+import com.subjump.tablet.network.SharedHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
@@ -31,7 +31,7 @@ data class RulesState(
 class YouTubeRulesManager(private val context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val activeFile = File(context.filesDir, "yt_rules_active.json")
-    private val client = OkHttpClient.Builder()
+    private val client = SharedHttpClient.newBuilder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
         .build()

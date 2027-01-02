@@ -13,15 +13,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.CookieJar
-import okhttp3.Dispatcher
 import okhttp3.FormBody
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
@@ -47,12 +44,7 @@ class AiApiClient {
         }
     }
 
-    private val client = OkHttpClient.Builder()
-        .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
-        .dispatcher(Dispatcher().apply {
-            maxRequests = 32
-            maxRequestsPerHost = 8
-        })
+    private val client = SharedHttpClient.newBuilder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
@@ -76,6 +68,36 @@ class AiApiClient {
         val fetchedAtMs: Long,
         var callCount: Int = 1,
     )
+
+    data class BatchTranslationResult(
+        val translations: List<String>,
+        val usedEngine: SubtitleTranslateEngine,
+        val usedFallback: Boolean,
+    )
+
+    suspend fun translateBatchWithFallback(
+        texts: List<String>,
+        sourceLang: String,
+        settings: AppSettings,
+    ): BatchTranslationResult {
+        val primary = settings.subtitleTranslateEngine
+        val primaryResult = runCatching { translateBatch(texts, sourceLang, settings) }
+        if (primaryResult.isSuccess) {
+            return BatchTranslationResult(primaryResult.getOrThrow(), primary, usedFallback = false)
+        }
+        val primaryError = primaryResult.exceptionOrNull()!!
+        if (!primary.isFreeMachine) throw primaryError
+
+        for (backup in fallbackFreeEnginesFor(primary)) {
+            val attempt = runCatching {
+                translateBatch(texts, sourceLang, settings.copy(subtitleTranslateEngine = backup))
+            }
+            if (attempt.isSuccess) {
+                return BatchTranslationResult(attempt.getOrThrow(), backup, usedFallback = true)
+            }
+        }
+        throw primaryError
+    }
 
     suspend fun translateBatch(
         texts: List<String>,
@@ -1298,6 +1320,18 @@ class AiApiClient {
                 )
             }
             return out
+        }
+
+        internal fun fallbackFreeEnginesFor(primary: SubtitleTranslateEngine): List<SubtitleTranslateEngine> {
+            if (!primary.isFreeMachine) return emptyList()
+            val preferred = listOf(
+                SubtitleTranslateEngine.GOOGLE_FREE,
+                SubtitleTranslateEngine.BING_FREE,
+                SubtitleTranslateEngine.VOLC_FREE,
+                SubtitleTranslateEngine.YANDEX_FREE,
+                SubtitleTranslateEngine.CAIYUN_FREE,
+            )
+            return preferred.filter { it != primary }
         }
 
         internal fun chunkTexts(

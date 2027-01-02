@@ -10,12 +10,15 @@ import com.subjump.tablet.model.LastWatchedVideo
 import com.subjump.tablet.model.OverlayBackdropStyle
 import com.subjump.tablet.model.ReviewAutoPlayMode
 import com.subjump.tablet.model.ReviewQueueOrder
+import com.subjump.tablet.model.ScrollEasingStyle
 import com.subjump.tablet.model.ScrollMotionMode
 import com.subjump.tablet.model.SentenceMergeMode
 import com.subjump.tablet.model.SubtitleTranslateEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -24,7 +27,11 @@ class SettingsStore(context: Context) {
     private val _settings = MutableStateFlow(load())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
-    private val _lastWatched = MutableStateFlow(loadLastWatched())
+    private val contextForProgress = context.getSharedPreferences("home_progress", 0)
+    private val _watchHistory = MutableStateFlow(loadWatchHistory())
+    val watchHistory: StateFlow<List<LastWatchedVideo>> = _watchHistory.asStateFlow()
+
+    private val _lastWatched = MutableStateFlow(_watchHistory.value.firstOrNull() ?: loadLegacyLastWatched())
     val lastWatched: StateFlow<LastWatchedVideo?> = _lastWatched.asStateFlow()
 
     private fun load(): AppSettings {
@@ -56,7 +63,7 @@ class SettingsStore(context: Context) {
             maskSidebarTranslation = prefs.getBoolean(KEY_MASK_SIDEBAR_ZH, defaults.maskSidebarTranslation),
             apiProvider = ApiProvider.fromCode(prefs.getString(KEY_API_PROVIDER, defaults.apiProvider.code)),
             apiBaseUrl = prefs.getString(KEY_API_BASE_URL, defaults.apiBaseUrl) ?: defaults.apiBaseUrl,
-            apiKey = prefs.getString(KEY_API_KEY, defaults.apiKey) ?: defaults.apiKey,
+            apiKey = loadDecryptedApiKey(defaults.apiKey),
             apiModel = prefs.getString(KEY_API_MODEL, defaults.apiModel) ?: defaults.apiModel,
             aiThinkingEnabled = prefs.getBoolean(KEY_AI_THINKING, defaults.aiThinkingEnabled),
             subtitleTranslateEngine = SubtitleTranslateEngine.fromCode(
@@ -72,6 +79,9 @@ class SettingsStore(context: Context) {
             blurOverlayTranslation = prefs.getBoolean(KEY_BLUR_OVERLAY_ZH, defaults.blurOverlayTranslation),
             scrollMotionMode = ScrollMotionMode.fromCode(
                 prefs.getString(KEY_SCROLL_MOTION, defaults.scrollMotionMode.code)
+            ),
+            scrollEasingStyle = ScrollEasingStyle.fromCode(
+                prefs.getString(KEY_SCROLL_EASING_STYLE, defaults.scrollEasingStyle.code)
             ),
             dimInactiveCues = prefs.getBoolean(KEY_DIM_INACTIVE_CUES, defaults.dimInactiveCues),
             phraseUnderlineEnabled = prefs.getBoolean(KEY_PHRASE_UNDERLINE, defaults.phraseUnderlineEnabled),
@@ -109,7 +119,21 @@ class SettingsStore(context: Context) {
         )
     }
 
-    private fun loadLastWatched(): LastWatchedVideo? {
+    private fun loadDecryptedApiKey(defaultVal: String): String {
+        val raw = prefs.getString(KEY_API_KEY, null) ?: return defaultVal
+        if (raw.isBlank()) return ""
+        val plain = ApiKeyCipher.decrypt(raw)
+        if (plain.isNotEmpty() && !ApiKeyCipher.isEncrypted(raw)) {
+            // Transparent one-time upgrade of legacy plaintext API key to Keystore AES-GCM
+            val encrypted = ApiKeyCipher.encrypt(plain)
+            if (ApiKeyCipher.isEncrypted(encrypted)) {
+                prefs.edit().putString(KEY_API_KEY, encrypted).apply()
+            }
+        }
+        return plain
+    }
+
+    private fun loadLegacyLastWatched(): LastWatchedVideo? {
         val id = prefs.getString(KEY_LAST_VIDEO_ID, null)?.trim().orEmpty()
         if (id.isEmpty()) return null
         val title = prefs.getString(KEY_LAST_VIDEO_TITLE, "").orEmpty()
@@ -122,6 +146,19 @@ class SettingsStore(context: Context) {
             updatedAt = updatedAt,
             durationSec = prefs.getFloat(KEY_LAST_VIDEO_DURATION, 0f).toDouble(),
         )
+    }
+
+    private fun loadWatchHistory(): List<LastWatchedVideo> {
+        val raw = prefs.getString(KEY_WATCH_HISTORY_JSON, null)
+        val parsed = if (!raw.isNullOrBlank()) parseWatchHistoryJson(raw) else emptyList()
+        if (parsed.isNotEmpty()) return parsed
+        return listOfNotNull(loadLegacyLastWatched())
+    }
+
+    private fun persistWatchHistory(list: List<LastWatchedVideo>) {
+        prefs.edit()
+            .putString(KEY_WATCH_HISTORY_JSON, serializeWatchHistoryJson(list))
+            .apply()
     }
 
     fun update(transform: (AppSettings) -> AppSettings) {
@@ -154,7 +191,7 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_MASK_SIDEBAR_ZH, next.maskSidebarTranslation)
             .putString(KEY_API_PROVIDER, next.apiProvider.code)
             .putString(KEY_API_BASE_URL, next.apiBaseUrl.trim())
-            .putString(KEY_API_KEY, next.apiKey.trim())
+            .putString(KEY_API_KEY, ApiKeyCipher.encrypt(next.apiKey.trim()))
             .putString(KEY_API_MODEL, next.apiModel.trim())
             .putBoolean(KEY_AI_THINKING, next.aiThinkingEnabled)
             .putString(KEY_TRANSLATE_ENGINE, next.subtitleTranslateEngine.code)
@@ -165,6 +202,7 @@ class SettingsStore(context: Context) {
             .putString(KEY_OVERLAY_BACKDROP, next.overlayBackdrop.code)
             .putBoolean(KEY_BLUR_OVERLAY_ZH, next.blurOverlayTranslation)
             .putString(KEY_SCROLL_MOTION, next.scrollMotionMode.code)
+            .putString(KEY_SCROLL_EASING_STYLE, next.scrollEasingStyle.code)
             .putBoolean(KEY_DIM_INACTIVE_CUES, next.dimInactiveCues)
             .putBoolean(KEY_PHRASE_UNDERLINE, next.phraseUnderlineEnabled)
             .putString(KEY_SENTENCE_MERGE_MODE, next.sentenceMergeMode.code)
@@ -205,22 +243,47 @@ class SettingsStore(context: Context) {
         val duration = durationSec.takeIf { it.isFinite() && it > 0.0 } ?: if (sameVideo) prev.durationSec else 0.0
         if (!force && sameVideo && !titleImproved && !timeChangedEnough && abs(duration - prev.durationSec) < 0.5) return
 
-        val resolvedTitle = cleanTitle.ifEmpty { if (sameVideo) prev.title else "" }
+        val existing = _watchHistory.value.firstOrNull { it.videoId == cleanId }
+        val resolvedTitle = cleanTitle.ifEmpty {
+            if (sameVideo) prev.title else existing?.title.orEmpty()
+        }
+        val resolvedDuration = if (duration > 0.0) duration else existing?.durationSec ?: 0.0
         val entry = LastWatchedVideo(
             videoId = cleanId,
             title = resolvedTitle,
             timestampSec = clampedTime,
-            durationSec = duration,
+            durationSec = resolvedDuration,
             updatedAt = System.currentTimeMillis(),
         )
+        if (resolvedDuration > 0 && clampedTime > 0) {
+            contextForProgress.edit().putFloat(cleanId, (clampedTime / resolvedDuration).toFloat().coerceIn(0f, 1f)).apply()
+        }
         _lastWatched.value = entry
+        val nextHistory = upsertWatchHistory(_watchHistory.value, entry, MAX_WATCH_HISTORY)
+        _watchHistory.value = nextHistory
         prefs.edit()
             .putString(KEY_LAST_VIDEO_ID, entry.videoId)
             .putString(KEY_LAST_VIDEO_TITLE, entry.title)
             .putFloat(KEY_LAST_VIDEO_DURATION, entry.durationSec.toFloat())
             .putFloat(KEY_LAST_VIDEO_TIME, entry.timestampSec.toFloat())
             .putLong(KEY_LAST_VIDEO_AT, entry.updatedAt)
+            .putString(KEY_WATCH_HISTORY_JSON, serializeWatchHistoryJson(nextHistory))
             .apply()
+    }
+
+    fun removeFromWatchHistory(videoId: String) {
+        val next = _watchHistory.value.filterNot { it.videoId == videoId }
+        _watchHistory.value = next
+        if (_lastWatched.value?.videoId == videoId) {
+            _lastWatched.value = next.firstOrNull()
+        }
+        persistWatchHistory(next)
+    }
+
+    fun clearWatchHistory() {
+        _watchHistory.value = emptyList()
+        clearLastWatched()
+        prefs.edit().remove(KEY_WATCH_HISTORY_JSON).apply()
     }
 
     fun clearLastWatched() {
@@ -287,6 +350,7 @@ class SettingsStore(context: Context) {
         private const val KEY_OVERLAY_BACKDROP = "overlay_backdrop"
         private const val KEY_BLUR_OVERLAY_ZH = "blur_overlay_zh"
         private const val KEY_SCROLL_MOTION = "scroll_motion"
+        private const val KEY_SCROLL_EASING_STYLE = "scroll_easing_style"
         private const val KEY_DIM_INACTIVE_CUES = "dim_inactive_cues"
         private const val KEY_PHRASE_UNDERLINE = "phrase_underline"
         private const val KEY_SMART_SENTENCE_MERGE = "smart_sentence_merge"
@@ -317,5 +381,51 @@ class SettingsStore(context: Context) {
         private const val KEY_LAST_VIDEO_DURATION = "last_video_duration"
         private const val KEY_LAST_VIDEO_TIME = "last_video_time"
         private const val KEY_LAST_VIDEO_AT = "last_video_at"
+        private const val KEY_WATCH_HISTORY_JSON = "watch_history_v1"
+        const val MAX_WATCH_HISTORY = 16
+
+        internal fun upsertWatchHistory(
+            existing: List<LastWatchedVideo>,
+            entry: LastWatchedVideo,
+            limit: Int = MAX_WATCH_HISTORY,
+        ): List<LastWatchedVideo> {
+            val filtered = existing.filterNot { it.videoId == entry.videoId }
+            return (listOf(entry) + filtered).take(limit.coerceAtLeast(1))
+        }
+
+        internal fun serializeWatchHistoryJson(list: List<LastWatchedVideo>): String {
+            val arr = JSONArray()
+            for (item in list) {
+                arr.put(
+                    JSONObject()
+                        .put("id", item.videoId)
+                        .put("title", item.title)
+                        .put("time", item.timestampSec)
+                        .put("duration", item.durationSec)
+                        .put("at", item.updatedAt)
+                )
+            }
+            return arr.toString()
+        }
+
+        internal fun parseWatchHistoryJson(raw: String): List<LastWatchedVideo> = runCatching {
+            val arr = JSONArray(raw)
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id").trim()
+                    if (id.isEmpty()) continue
+                    add(
+                        LastWatchedVideo(
+                            videoId = id,
+                            title = o.optString("title"),
+                            timestampSec = o.optDouble("time", 0.0).coerceAtLeast(0.0),
+                            updatedAt = o.optLong("at", 0L),
+                            durationSec = o.optDouble("duration", 0.0).coerceAtLeast(0.0),
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 }
