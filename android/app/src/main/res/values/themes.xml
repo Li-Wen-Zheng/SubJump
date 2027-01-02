@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.SubJumpTablet" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#FF121211</item>
+        <item name="android:navigationBarColor">#FF121211</item>
+        <item name="android:windowBackground">#FF121211</item>
+    </style>
+</resources>

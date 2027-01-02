@@ -26,6 +26,7 @@
     "icons": "node scripts/generate-icons.mjs",
     "smoke": "node scripts/smoke.mjs",
     "bump": "node scripts/bump.mjs",
+    "android:bridge": "node scripts/build-android-bridge.mjs",
     "prezip": "npm run dict:sync",
     "zip": "npm run zip -w @subjump/extension && node scripts/zip.mjs",
     "compile": "npm run typecheck && npm run test && npm run build"

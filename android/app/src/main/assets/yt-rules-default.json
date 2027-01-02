@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "version": 1,
+  "updatedAt": "2027-01-02",
+  "minAppVersion": "0.3.18",
+  "notes": "Initial baseline YouTube DOM & caption rules for SubJump Tablet.",
+  "selectors": {
+    "player": [
+      "#movie_player",
+      ".html5-video-player"
+    ],
+    "video": [
+      "#movie_player video.html5-main-video",
+      "video.video-stream.html5-main-video",
+      "video.html5-main-video",
+      "video"
+    ],
+    "skipAdButtons": [
+      ".ytp-skip-ad-button",
+      ".ytp-ad-skip-button",
+      ".ytp-ad-skip-button-modern",
+      "button[class*='skip-ad']"
+    ],
+    "title": [
+      "h1.ytd-watch-metadata yt-formatted-string",
+      "#title h1 yt-formatted-string",
+      "ytd-watch-metadata h1"
+    ]
+  },
+  "extraCss": "",
+  "innertube": {
+    "clientName": "WEB",
+    "clientVersion": "2.20250401.00.00"
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "manifest_version": 2,
+  "name": "SubJump Tablet Bridge",
+  "version": "1.0.0",
+  "description": "Built-in YouTube subtitle and player bridge for SubJump Tablet",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "subjump@subjump.app"
+    }
+  },
+  "permissions": [
+    "geckoViewAddons",
+    "nativeMessaging",
+    "nativeMessagingFromContent",
+    "*://*.youtube.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["*://*.youtube.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_start"
+    }
+  ],
+  "web_accessible_resources": [
+    "subjump-bridge.js"
+  ]
+}

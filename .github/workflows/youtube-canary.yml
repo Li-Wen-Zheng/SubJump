@@ -1,0 +1,22 @@
+name: YouTube Rules Canary Patrol
+
+on:
+  schedule:
+    # Daily at 02:00 UTC (10:00 Beijing Time)
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+  push:
+    paths:
+      - 'android/rules/yt-rules.json'
+      - 'scripts/canary-youtube.mjs'
+
+jobs:
+  canary:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate yt-rules.json & probe YouTube caption structure
+        run: node scripts/canary-youtube.mjs

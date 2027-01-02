@@ -30,3 +30,15 @@ Thumbs.db
 # editor
 .vscode/
 .idea/
+
+# android app
+android/.gradle/
+android/local.properties
+android/build/
+android/app/build/
+android/app/src/main/assets/subjump-bridge.js
+android/app/src/main/assets/subjump_ext/subjump-bridge.js
+android/app/src/main/assets/dict/*.json.gz
+android/app/src/main/assets/dict/*.subdict
+android/*.iml
+android/app/*.iml

@@ -74,6 +74,17 @@ export interface MergeSentenceCuesOptions {
   maxVisualLength?: number;
 }
 
+export interface MergeBalancedCuesOptions {
+  /** 相邻片段最大间隔（秒），超过则视为独立停顿不合并。 */
+  maxGapSeconds?: number;
+  /** 合并后单条最大时长（秒）。 */
+  maxDurationSeconds?: number;
+  /** 合并后单条最大视觉长度（中日韩字符按 2.2 折算）。 */
+  maxVisualLength?: number;
+  /** 遇到逗号/分号等子句标点时触发切分的最小前缀视觉长度。 */
+  minClauseVisualLength?: number;
+}
+
 const CJK_CHAR_RE = /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/;
 const CJK_TRAILING_PUNCT_RE = /[，。！？；：、（）「」『』【】]$/;
 const STAGE_OR_SOUND_RE = /^(?:\[[^\]]*\]|\([^)]*\)|（[^）]*）|【[^】]*】|♪[^♪]*♪)$/;
@@ -81,6 +92,15 @@ const SPEAKER_TURN_RE = /^(?:[-–—]\s+|>>\s*)/;
 const ABBREVIATION_END_RE =
   /\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e|U\.S|U\.K|U\.S\.A|a\.m|p\.m|No|Vol|Fig|Inc|Ltd|Co|Jan|Feb|Mar|Apr|Aug|Sept|Sep|Oct|Nov|Dec)\.$/i;
 const SENTENCE_STOP_RE = /[.!?。？！]["'”’)\]]*$/;
+const CLAUSE_STOP_RE = /[,;:—–，；：]["'”’)\]]*$/;
+const CLAUSE_PUNCT_CHAR_RE = /[,;:—–，；：]/;
+const CONJUNCTION_BREAK_RE =
+  /^(?:and|but|or|so|because|while|when|where|which|who|whom|whose|that|though|although|however|instead|since|unless|until|whereas|before|after|if|whether)$/i;
+/** 向后强黏着词：绝不优先在其后断开（避免出现 "because of the | university." 这类悬挂残尾）。 */
+const DANGLING_HEAD_WORD_RE =
+  /^(?:a|an|the|this|that|these|those|my|your|his|her|its|our|their|some|any|every|each|no|another|of|to|in|on|at|for|with|by|from|into|onto|about|over|under|through|between|among|without|within|during|per|toward|towards|upon|and|but|or|nor|so|yet|because|while|when|where|which|who|whom|whose|though|although|if|unless|until|since|as|than|is|are|was|were|am|be|been|being|have|has|had|do|does|did|will|would|shall|should|can|could|may|might|must|not|very|quite|really|just|so|too|[a-z]+n['’]t)$/i;
+/** 主语代词：尽量在其前断句，避免拆开 "I | started"。 */
+const SUBJECT_PRONOUN_RE = /^(?:i|you|he|she|it|we|they)$/i;
 const OPEN_BRACKET_RE = /[([（【]/;
 const CLOSE_BRACKET_RE = /[)\]）】]/;
 const CLOSING_PUNCT_RE = /["'”’」』）)】\]]/;
@@ -197,9 +217,38 @@ function findSentenceSplitRanges(text: string): Array<[number, number]> {
   return ranges;
 }
 
-function splitCueIntoSentences(cue: Cue): Cue[] {
-  if (isStageOrSoundCue(cue.text)) return [cue];
-  const ranges = findSentenceSplitRanges(cue.text);
+interface SourceSpan {
+  startOffset: number;
+  endOffset: number;
+  startTime: number;
+  endTime: number;
+}
+
+function resolveSpanBoundaryTime(
+  spans: ReadonlyArray<SourceSpan>,
+  offset: number,
+  isStart: boolean,
+  fallback: number,
+): number {
+  for (const span of spans) {
+    if (isStart && offset === span.startOffset) return span.startTime;
+    if (!isStart && offset === span.endOffset) return span.endTime;
+  }
+  for (const span of spans) {
+    if (offset >= span.startOffset && offset <= span.endOffset) {
+      const len = Math.max(1, span.endOffset - span.startOffset);
+      const ratio = (offset - span.startOffset) / len;
+      return span.startTime + (span.endTime - span.startTime) * ratio;
+    }
+  }
+  return fallback;
+}
+
+function splitCueByRanges(
+  cue: Cue,
+  ranges: ReadonlyArray<[number, number]>,
+  sourceSpans?: ReadonlyArray<SourceSpan>,
+): Cue[] {
   if (ranges.length <= 1) return [cue];
 
   const duration = cue.end - cue.start;
@@ -265,12 +314,23 @@ function splitCueIntoSentences(cue: Cue): Cue[] {
       if (collected.length > 0) sliceWords = collected;
     }
 
-    const propStart = cue.start + duration * (visualLength(cue.text.slice(0, rStart)) / totalVisual);
+    const linearStart =
+      cue.start + duration * (visualLength(cue.text.slice(0, rStart)) / totalVisual);
     const nextRangeStart = ranges[idx + 1]?.[0];
-    const propEnd =
+    const linearEnd =
       nextRangeStart !== undefined
         ? cue.start + duration * (visualLength(cue.text.slice(0, nextRangeStart)) / totalVisual)
         : cue.end;
+    const propStart =
+      sourceSpans && sourceSpans.length > 0
+        ? resolveSpanBoundaryTime(sourceSpans, rStart, true, linearStart)
+        : linearStart;
+    const propEnd =
+      sourceSpans && sourceSpans.length > 0
+        ? idx === ranges.length - 1
+          ? cue.end
+          : resolveSpanBoundaryTime(sourceSpans, rEnd, false, linearEnd)
+        : linearEnd;
     const nominalStart =
       idx === 0
         ? cue.start
@@ -325,6 +385,371 @@ function splitCueIntoSentences(cue: Cue): Cue[] {
       ...(normalizedWords ? { words: normalizedWords } : {}),
     };
   });
+}
+
+function splitCueIntoSentences(cue: Cue): Cue[] {
+  if (isStageOrSoundCue(cue.text)) return [cue];
+  const ranges = findSentenceSplitRanges(cue.text);
+  return splitCueByRanges(cue, ranges);
+}
+
+function stripEdgePunctuation(word: string): string {
+  return word.replace(/^["'“‘(\[（【]+|["'”’)\]）】.,!?;:—–]+$/g, '');
+}
+
+function endsWithDanglingHeadWord(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || SENTENCE_STOP_RE.test(trimmed) || CLAUSE_STOP_RE.test(trimmed)) return false;
+  const lastSpace = trimmed.lastIndexOf(' ');
+  const lastToken = lastSpace >= 0 ? trimmed.slice(lastSpace + 1) : trimmed;
+  const clean = stripEdgePunctuation(lastToken);
+  return clean.length > 0 && DANGLING_HEAD_WORD_RE.test(clean);
+}
+
+function countSpaceWords(text: string): number {
+  const trimmed = text.trim();
+  if (!trimmed) return 0;
+  return trimmed.split(/\s+/).length;
+}
+
+/** 根据词级时间戳构建字符偏移 -> 词间语音停顿（秒）映射，辅助无标点字幕在真实气口处断句。 */
+function buildWordPauseMap(text: string, words: readonly CueWord[] | undefined): Map<number, number> {
+  const pauses = new Map<number, number>();
+  if (!words || words.length < 2) return pauses;
+  let cursor = 0;
+  const ends: number[] = [];
+  for (let i = 0; i < words.length; i += 1) {
+    const w = words[i]!;
+    if (i > 0 && w.spaceBefore) cursor += 1;
+    cursor += w.text.length;
+    ends.push(cursor);
+  }
+  if (cursor !== text.length) return pauses;
+  for (let i = 0; i < words.length - 1; i += 1) {
+    const gap = words[i + 1]!.start - words[i]!.end;
+    if (gap >= 0.22) {
+      pauses.set(ends[i]!, gap);
+    }
+  }
+  return pauses;
+}
+
+/**
+ * 将过长单条按逗号/分号/冒号/破折号、真实语音气口、连词边界优先切分为适中长度，
+ * 避免在冠词/介词/助动词等向后黏着词处截断，并杜绝末尾孤儿单词。
+ */
+function findBalancedSplitRanges(
+  text: string,
+  maxVisualLength: number,
+  minClauseVisualLength: number,
+  words?: readonly CueWord[],
+): Array<[number, number]> {
+  const totalLen = visualLength(text);
+  if (totalLen <= maxVisualLength) {
+    return [[0, text.length]];
+  }
+
+  // 收集候选切分点：priority 4=子句标点, 3=真实语音停顿气口, 2=连词前, 1=普通词边界
+  interface BreakCandidate {
+    end: number;
+    nextStart: number;
+    priority: number;
+    visualAtEnd: number;
+    penalty: number;
+    pauseSec: number;
+  }
+
+  const pauseMap = buildWordPauseMap(text, words);
+  const candidates: BreakCandidate[] = [];
+  let depth = 0;
+  let vis = 0;
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    vis += CJK_CHAR_RE.test(ch) ? 2.2 : 1;
+    if (OPEN_BRACKET_RE.test(ch)) {
+      depth += 1;
+      continue;
+    }
+    if (CLOSE_BRACKET_RE.test(ch)) {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    if (depth > 0) continue;
+
+    if (CLAUSE_PUNCT_CHAR_RE.test(ch)) {
+      // 跳过数字千分位逗号（如 1,000）或时间冒号（如 12:30）
+      if ((ch === ',' || ch === ':') && /\d/.test(text[i - 1] ?? '') && /\d/.test(text[i + 1] ?? '')) {
+        continue;
+      }
+      let end = i + 1;
+      while (end < text.length && CLOSING_PUNCT_RE.test(text[end]!)) {
+        end += 1;
+      }
+      let nextStart = end;
+      while (nextStart < text.length && /\s/.test(text[nextStart]!)) {
+        nextStart += 1;
+      }
+      if (nextStart < text.length) {
+        candidates.push({
+          end,
+          nextStart,
+          priority: 4,
+          visualAtEnd: visualLength(text.slice(0, end)),
+          penalty: 0,
+          pauseSec: pauseMap.get(end) ?? 0,
+        });
+      }
+      continue;
+    }
+
+    if (/\s/.test(ch)) {
+      let nextStart = i + 1;
+      while (nextStart < text.length && /\s/.test(text[nextStart]!)) {
+        nextStart += 1;
+      }
+      if (i > 0 && nextStart < text.length) {
+        const beforeSlice = text.slice(0, i);
+        const prevSpace = beforeSlice.lastIndexOf(' ');
+        const prevRaw = prevSpace >= 0 ? beforeSlice.slice(prevSpace + 1) : beforeSlice;
+        const prevClean = stripEdgePunctuation(prevRaw);
+
+        const nextWordEnd = text.slice(nextStart).search(/[\s.,!?;:]/);
+        const nextRaw =
+          nextWordEnd === -1 ? text.slice(nextStart) : text.slice(nextStart, nextStart + nextWordEnd);
+        const nextClean = stripEdgePunctuation(nextRaw);
+
+        const pauseSec = pauseMap.get(i) ?? 0;
+        let penalty = 0;
+        if (prevClean && DANGLING_HEAD_WORD_RE.test(prevClean)) {
+          penalty += 38;
+        } else if (prevClean && SUBJECT_PRONOUN_RE.test(prevClean)) {
+          penalty += 16;
+        }
+
+        const isConj = Boolean(nextClean && CONJUNCTION_BREAK_RE.test(nextClean));
+        const priority = pauseSec >= 0.24 ? 3 : isConj ? 2 : 1;
+
+        candidates.push({
+          end: i,
+          nextStart,
+          priority,
+          visualAtEnd: vis - 1,
+          penalty,
+          pauseSec,
+        });
+      }
+    }
+  }
+
+  if (candidates.length === 0) {
+    return [[0, text.length]];
+  }
+
+  const ranges: Array<[number, number]> = [];
+  let segStart = 0;
+  let segStartVis = 0;
+
+  while (segStart < text.length) {
+    const remainingText = text.slice(segStart);
+    const remainingVis = totalLen - segStartVis;
+    if (remainingVis <= maxVisualLength) {
+      ranges.push([segStart, text.length]);
+      break;
+    }
+
+    // 目标让剩余部分均匀分布（如 96 字符切成两段 ~48 字符，而不是 72 + 24 失衡）
+    const chunksNeeded = Math.ceil(remainingVis / maxVisualLength);
+    const idealSegVis = Math.min(maxVisualLength, remainingVis / chunksNeeded);
+    const hasLatinSpaces = /\s/.test(remainingText);
+
+    const isAcceptableTail = (c: BreakCandidate): boolean => {
+      const remAfter = totalLen - c.visualAtEnd;
+      if (remAfter < 14) return false;
+      if (hasLatinSpaces && countSpaceWords(text.slice(c.nextStart)) < 2) {
+        return false;
+      }
+      return true;
+    };
+
+    const valid = candidates.filter((c) => {
+      if (c.end <= segStart) return false;
+      const segVis = c.visualAtEnd - segStartVis;
+      return segVis >= minClauseVisualLength && segVis <= maxVisualLength && isAcceptableTail(c);
+    });
+
+    const scoreCandidate = (c: BreakCandidate): number => {
+      const segVis = c.visualAtEnd - segStartVis;
+      const dist = Math.abs(segVis - idealSegVis);
+      const priorityBonus =
+        c.priority === 4
+          ? 28
+          : c.priority === 3
+            ? 20 + Math.min(10, c.pauseSec * 12)
+            : c.priority === 2
+              ? 14
+              : 0;
+      return dist + c.penalty - priorityBonus;
+    };
+
+    let chosen: BreakCandidate | undefined;
+    const commaCands = valid.filter((c) => c.priority === 4);
+    if (commaCands.length > 0) {
+      chosen = commaCands.reduce((best, cur) =>
+        Math.abs(cur.visualAtEnd - segStartVis - idealSegVis) <
+        Math.abs(best.visualAtEnd - segStartVis - idealSegVis)
+          ? cur
+          : best,
+      );
+    } else if (valid.length > 0) {
+      chosen = valid.reduce((best, cur) => (scoreCandidate(cur) < scoreCandidate(best) ? cur : best));
+    } else {
+      // 放宽下限兜底，仍优先避开黏着词与单字孤儿尾
+      const relaxed = candidates.filter(
+        (c) =>
+          c.end > segStart &&
+          c.visualAtEnd - segStartVis >= 14 &&
+          c.visualAtEnd - segStartVis <= maxVisualLength * 1.12 &&
+          totalLen - c.visualAtEnd >= 10,
+      );
+      if (relaxed.length > 0) {
+        chosen = relaxed.reduce((best, cur) => (scoreCandidate(cur) < scoreCandidate(best) ? cur : best));
+      } else if (remainingVis <= maxVisualLength * 1.12) {
+        // 仅略超上限且无任何体面切点（否则会砍出单个孤儿词），宁可保留完整句
+        ranges.push([segStart, text.length]);
+        break;
+      } else {
+        chosen = candidates.find(
+          (c) => c.end > segStart && c.visualAtEnd - segStartVis <= maxVisualLength * 1.18,
+        );
+      }
+    }
+
+    if (!chosen) {
+      ranges.push([segStart, text.length]);
+      break;
+    }
+
+    ranges.push([segStart, chosen.end]);
+    segStart = chosen.nextStart;
+    segStartVis = visualLength(text.slice(0, segStart));
+  }
+
+  return ranges.length > 0 ? ranges : [[0, text.length]];
+}
+
+function splitCueBalanced(
+  cue: Cue,
+  maxVisualLength: number,
+  minClauseVisualLength: number,
+  sourceSpans?: ReadonlyArray<SourceSpan>,
+): Cue[] {
+  if (isStageOrSoundCue(cue.text) || visualLength(cue.text) <= maxVisualLength) {
+    return [cue];
+  }
+  const ranges = findBalancedSplitRanges(cue.text, maxVisualLength, minClauseVisualLength, cue.words);
+  return splitCueByRanges(cue, ranges, sourceSpans);
+}
+
+/**
+ * 适中智能断句（两阶段语义均衡算法）：
+ * 1) 先把同一未完结句子的相邻碎片合成为完整语义句（保留词级时间戳、原始片段边界锚点与真实停顿边界）；
+ * 2) 再按逗号/子句标点、真实语音气口、连词与语法黏着度做全局均匀切分，杜绝 "because of the | university." 类残句与孤儿尾词。
+ */
+export function mergeBalancedCues(
+  cues: ReadonlyArray<Cue>,
+  options: MergeBalancedCuesOptions = {},
+): Cue[] {
+  const normalized = normalizeCues(cues);
+  if (normalized.length === 0) return [];
+
+  const maxGapSeconds = options.maxGapSeconds ?? 0.75;
+  const maxDurationSeconds = options.maxDurationSeconds ?? 6.5;
+  const maxVisualLength = options.maxVisualLength ?? 74;
+  const minClauseVisualLength = options.minClauseVisualLength ?? 22;
+
+  // 第一阶段上限放宽到完整句维度，避免跨条长句在合并中途硬截断出孤儿尾词
+  const sentenceMaxDuration = Math.max(14, maxDurationSeconds * 2.2);
+  const sentenceMaxVisual = Math.max(220, maxVisualLength * 3);
+
+  const prepared = normalized.flatMap(splitCueIntoSentences);
+  if (prepared.length <= 1) {
+    return prepared
+      .flatMap((c) => splitCueBalanced(c, maxVisualLength, minClauseVisualLength))
+      .map((cue, index) => ({ ...cue, id: `c${index}` }));
+  }
+
+  const assembled: Array<{ cue: Cue; spans: SourceSpan[] }> = [];
+  let current: Cue = { ...prepared[0]! };
+  let currentSpans: SourceSpan[] = [
+    { startOffset: 0, endOffset: current.text.length, startTime: current.start, endTime: current.end },
+  ];
+
+  for (let i = 1; i < prepared.length; i += 1) {
+    const next = prepared[i]!;
+    const gap = Math.max(0, next.start - current.end);
+    const nextEnd = Math.max(current.end, next.end);
+    const joinWithSpace = needsSpaceBetween(current.text, next.text);
+    const combinedText = `${current.text}${joinWithSpace ? ' ' : ''}${next.text}`;
+    const curVis = visualLength(current.text);
+    const nextVis = visualLength(next.text);
+    const danglingJoin =
+      endsWithDanglingHeadWord(current.text) && nextVis <= 24 && gap <= Math.max(maxGapSeconds, 1.15);
+    const breathBreak = !danglingJoin && gap > 0.48 && curVis >= 42;
+
+    const canMerge =
+      !isStageOrSoundCue(current.text) &&
+      !isStageOrSoundCue(next.text) &&
+      !SPEAKER_TURN_RE.test(next.text) &&
+      !isSentenceComplete(current.text) &&
+      !breathBreak &&
+      (gap <= maxGapSeconds || danglingJoin) &&
+      nextEnd - current.start <= sentenceMaxDuration &&
+      visualLength(combinedText) <= sentenceMaxVisual;
+
+    if (canMerge) {
+      const nextStartOffset = current.text.length + (joinWithSpace ? 1 : 0);
+      currentSpans.push({
+        startOffset: nextStartOffset,
+        endOffset: nextStartOffset + next.text.length,
+        startTime: next.start,
+        endTime: next.end,
+      });
+
+      const mergedWords =
+        current.words && current.words.length > 0 && next.words && next.words.length > 0
+          ? [
+              ...current.words,
+              ...next.words.map((word, idx) =>
+                idx === 0
+                  ? { ...word, ...(joinWithSpace ? { spaceBefore: true } : {}) }
+                  : { ...word },
+              ),
+            ]
+          : undefined;
+
+      current = {
+        id: current.id,
+        start: current.start,
+        end: nextEnd,
+        text: combinedText,
+        ...(mergedWords ? { words: mergedWords } : {}),
+      };
+    } else {
+      assembled.push({ cue: current, spans: currentSpans });
+      current = { ...next };
+      currentSpans = [
+        { startOffset: 0, endOffset: current.text.length, startTime: current.start, endTime: current.end },
+      ];
+    }
+  }
+  assembled.push({ cue: current, spans: currentSpans });
+
+  // 第二阶段：对每个完整句按语义边界与舒适长度做全局均匀断句，同时保留精确的原始边界时间戳
+  const finalCues = assembled.flatMap(({ cue: c, spans }) =>
+    splitCueBalanced(c, maxVisualLength, minClauseVisualLength, spans),
+  );
+  return finalCues.map((cue, index) => ({ ...cue, id: `c${index}` }));
 }
 
 /**

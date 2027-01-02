@@ -10,6 +10,7 @@
 
 <p align="center">
   <a href="#这是什么">这是什么</a> ·
+  <a href="#android-平板端">Android 平板端</a> ·
   <a href="#效果展示">效果展示</a> ·
   <a href="#安装与使用">安装与使用</a> ·
   <a href="#项目结构与作用">项目结构与作用</a> ·
@@ -18,9 +19,10 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3b82f6.svg" alt="License: MIT" /></a>
-  <a href="../../releases"><img src="https://img.shields.io/badge/release-v0.3.1-3b82f6.svg" alt="Release: v0.3.1" /></a>
-  <img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-3b82f6.svg" alt="Platform: Chrome / Edge" />
-  <img src="https://img.shields.io/badge/language-TypeScript-3178C6.svg" alt="TypeScript" />
+  <a href="../../releases"><img src="https://img.shields.io/badge/extension-v0.3.1-3b82f6.svg" alt="Extension Release: v0.3.1" /></a>
+  <a href="../../releases"><img src="https://img.shields.io/badge/android%20tablet-v0.3.18-10b981.svg" alt="Android Tablet: v0.3.18" /></a>
+  <img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge%20%7C%20Android%20Tablet-3b82f6.svg" alt="Platform: Chrome / Edge / Android Tablet" />
+  <img src="https://img.shields.io/badge/language-TypeScript%20%7C%20Kotlin-3178C6.svg" alt="TypeScript & Kotlin" />
 </p>
 
 ## 这是什么
@@ -35,7 +37,33 @@ SubJump 是一个 Chrome / Edge 浏览器扩展，用来把 YouTube 视频变成
 - **离线视频**：按指定分辨率把当前视频和字幕下载到本地 IndexedDB，断网时仍可逐句播放；可导出到自选文件夹，也支持导入本地视频与字幕
 - **本地优先**：不设账号、不依赖自有服务器；字幕、翻译和离线数据都在用户浏览器里完成
 
-> 当前版本 `0.3.1`，还未提交 Chrome / Edge 商店；可以先按下面的开发者步骤构建并加载未打包扩展。
+> 当前桌面扩展版本 `0.3.1`，安卓平板原生版 `0.3.18`，安装包均可直接在 [Releases](../../releases) 下载。
+
+## Android 平板端
+
+除桌面浏览器扩展外，SubJump 现已提供专为安卓平板打造的原生 App（Kotlin + Jetpack Compose + GeckoView），支持 **120Hz 高刷与横竖屏自适应精听**：
+
+- **横竖屏双栏精听**：支持视频与字幕栏实时跟手拖拽调比例、横屏左右互换、视频上下留白比例自定义（默认上 1/3 · 下 2/3）
+- **苹果闹钟式倍速滚轮 + 三挡快捷倍速**：支持上下滑动微调倍速，底部内置默认 `0.5x / 1.0x / 1.5x` 三挡一键切换（均可在设置内自定义）
+- **非当前字幕暗淡聚焦 + 20Hz 实时句内进度条**：支持盲听遮译文、智能断句、自动跳广告、单句循环、句末自动停顿
+- **自由浮窗查词 + 流式 AI 逐词拆解**：内置 SubDict 离线词典（含短语下划线识别），查词浮窗可自由拖拽、缩放与调字号；AI 支持 SSE 流式秒出「逐词拆解 / 拆分主干」与自动关闭模型隐藏思考
+- **5 款免费机器翻译 + 多级在线/离线发音**：内置 Google / 必应微软 / 火山 / 彩云小译 / Yandex 免费翻译，以及有道 / Google TTS 在线缓存发音 + 系统 TTS 离线兜底
+- **Glide 风格复习本**：两步确认 + 当日 5 分过关 SRS 复习，支持原句一键回跳与词库 JSON 导出导入
+- **YouTube 规则热更新与自动回滚**：内置 `android/rules/yt-rules.json` 规则热更机制，YouTube 改版时无需重装 APK 即可自动同步修复，异常时自动回滚内置规则，并配有每日 GitHub Actions 金丝雀巡检
+
+### 下载与安装（Android 平板）
+
+1. 前往 [Releases](../../releases) 下载最新的 `subjump-tablet-0.3.18-arm64.apk`
+2. 在安卓平板上直接安装即可使用（推荐 Android 10+、arm64-v8a 平板）
+
+### 自行构建 Android 平板版
+
+```bash
+npm run android:bridge   # 构建 GeckoView 桥接脚本、同步默认规则与离线词典
+cd android
+./gradlew assembleRelease -Pabi=arm64-v8a
+# 产物：android/app/build/outputs/apk/release/app-release.apk
+```
 
 ## 效果展示
 
@@ -131,8 +159,12 @@ extension/
     storage/           设置、离线视频
     dict/              查词客户端与 background 服务
     ui/                React 侧栏、字幕层、错误面板、查词卡
-scripts/               icons、zip、bump、smoke、sync-subdict
-docs/                  方案、ADR、research、隐私政策、商店清单
+android/               Android 平板原生应用（Kotlin + Jetpack Compose + GeckoView）
+  app/                 平板主应用、SQLite 词库与 SRS 复习、离线词典、TTS 与流式 AI
+  bridge/              注入 GeckoView 的 YouTube 桥接与字幕叠加层脚本（TypeScript）
+  rules/               yt-rules.json（YouTube 页面与字幕适配热更新规则）
+scripts/               icons、zip、bump、smoke、sync-subdict、build-android-bridge、canary-youtube
+docs/                  方案、ADR、决策记录（0001–0040）、隐私政策、商店清单
 ```
 
 各部分的作用：

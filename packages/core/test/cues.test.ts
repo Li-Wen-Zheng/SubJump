@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CueIndex,
   dedupeRollingCues,
+  mergeBalancedCues,
   mergeSentenceCues,
   normalizeCues,
   wordProgressAt,
@@ -496,5 +497,129 @@ describe('mergeSentenceCues', () => {
     expect(merged.map((c) => c.text)).toEqual(['Done here.', 'Next sentence.']);
     expect(merged[0]!.end).toBeLessThan(12);
     expect(merged[1]!.start).toBeCloseTo(merged[0]!.end, 4);
+  });
+});
+
+describe('mergeBalancedCues', () => {
+  it('在达到适中长度后于逗号处断开，避免整句过长', () => {
+    const merged = mergeBalancedCues([
+      cue('0', 0, 2, 'The fact that this remote access scheme'),
+      cue('1', 2, 4, 'goes right through Alice Huang,'),
+      cue('2', 4, 7, 'the Chinese maybe spy in bed with Jensen Huang.'),
+    ]);
+
+    expect(merged).toHaveLength(2);
+    expect(merged[0]).toMatchObject({
+      start: 0,
+      end: 4,
+      text: 'The fact that this remote access scheme goes right through Alice Huang,',
+    });
+    expect(merged[1]).toMatchObject({
+      start: 4,
+      end: 7,
+      text: 'the Chinese maybe spy in bed with Jensen Huang.',
+    });
+  });
+
+  it('句首极短逗号短语不会孤立切碎', () => {
+    const merged = mergeBalancedCues([
+      cue('0', 0, 1, 'Well,'),
+      cue('1', 1, 3, 'I think that is totally reasonable.'),
+    ]);
+
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.text).toBe('Well, I think that is totally reasonable.');
+  });
+
+  it('超长无标点自动字幕按连词/词边界均衡切分并保留词级时间戳', () => {
+    const text =
+      'When you build tablet apps you really have to think about how smooth the motion feels because users notice every dropped frame';
+    const wordsRaw = text.split(' ');
+    const words = wordsRaw.map((w, i) => ({
+      text: w,
+      start: i * 0.3,
+      end: (i + 1) * 0.3,
+      ...(i > 0 ? { spaceBefore: true } : {}),
+    }));
+
+    const merged = mergeBalancedCues([
+      {
+        id: '0',
+        start: 0,
+        end: wordsRaw.length * 0.3,
+        text,
+        words,
+      },
+    ]);
+
+    expect(merged.length).toBeGreaterThanOrEqual(2);
+    for (const item of merged) {
+      expect(item.text.length).toBeLessThanOrEqual(82);
+      expect(item.words && item.words.length).toBeGreaterThan(0);
+    }
+    expect(merged.map((c) => c.text).join(' ')).toBe(text);
+  });
+
+  it('不把数字千分位逗号或时间冒号误判为子句断点', () => {
+    const merged = mergeBalancedCues([
+      cue(
+        '0',
+        0,
+        6,
+        'We shipped over 10,000 units before 12:30 yesterday afternoon, and everyone celebrated together.',
+      ),
+    ]);
+
+    expect(merged).toHaveLength(2);
+    expect(merged[0]?.text).toBe('We shipped over 10,000 units before 12:30 yesterday afternoon,');
+    expect(merged[1]?.text).toBe('and everyone celebrated together.');
+  });
+
+  it('先完整合句再按逗号均匀切分，避免跨条长句截断出 "because of the | university." 孤儿尾词', () => {
+    const merged = mergeBalancedCues([
+      cue('0', 6.0, 7.2, 'I learned English when I was at'),
+      cue('1', 7.2, 8.8, "university, but it wasn't because of the"),
+      cue('2', 8.8, 9.6, 'university.'),
+    ]);
+
+    expect(merged.map((c) => c.text)).toEqual([
+      'I learned English when I was at university,',
+      "but it wasn't because of the university.",
+    ]);
+  });
+
+  it('无标点长句避开冠词/介词悬挂断句并优先利用词间真实停顿气口', () => {
+    const rawWords = [
+      { text: 'I', start: 0.0, end: 0.2 },
+      { text: 'really', start: 0.2, end: 0.5, spaceBefore: true },
+      { text: 'enjoyed', start: 0.5, end: 0.9, spaceBefore: true },
+      { text: 'reading', start: 0.9, end: 1.3, spaceBefore: true },
+      { text: 'all', start: 1.3, end: 1.5, spaceBefore: true },
+      { text: 'of', start: 1.5, end: 1.7, spaceBefore: true },
+      { text: 'the', start: 1.7, end: 1.9, spaceBefore: true },
+      { text: 'stories', start: 1.9, end: 2.3, spaceBefore: true },
+      // 0.35s 真实语音停顿
+      { text: 'about', start: 2.65, end: 2.95, spaceBefore: true },
+      { text: 'learning', start: 2.95, end: 3.35, spaceBefore: true },
+      { text: 'foreign', start: 3.35, end: 3.75, spaceBefore: true },
+      { text: 'languages', start: 3.75, end: 4.25, spaceBefore: true },
+      { text: 'during', start: 4.25, end: 4.6, spaceBefore: true },
+      { text: 'summer', start: 4.6, end: 5.0, spaceBefore: true },
+      { text: 'vacation', start: 5.0, end: 5.5, spaceBefore: true },
+    ];
+    const text = rawWords.map((w, i) => (i > 0 && w.spaceBefore ? ' ' : '') + w.text).join('');
+    const merged = mergeBalancedCues([
+      {
+        id: '0',
+        start: 0,
+        end: 5.5,
+        text,
+        words: rawWords,
+      },
+    ]);
+
+    expect(merged).toHaveLength(2);
+    expect(merged[0]?.text).toBe('I really enjoyed reading all of the stories');
+    expect(merged[1]?.text).toBe('about learning foreign languages during summer vacation');
   });
 });
